@@ -20,7 +20,7 @@ It is written from public hardware documentation, not translated from another em
 
 ## What's not here
 
-- **No ROMs.** No Nintendo boot ROM and no commercial games, ever. The emulator starts in the machine's state after boot. Test ROMs are freely licensed and fetched at pinned versions by script; they're never committed.
+- **No ROMs but our own.** No Nintendo boot ROM and no commercial games, ever. The only ROM here will be the team's own original program (part 7 of the plan), built from its source. The emulator starts in the machine's state after boot. Test ROMs are freely licensed and fetched at pinned versions by script; they're never committed.
 - No Game Boy Color, Super Game Boy or Game Boy Advance for now. They may follow once the DMG passes its tests.
 
 ## Credits

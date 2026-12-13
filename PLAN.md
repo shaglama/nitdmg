@@ -10,6 +10,7 @@ The DMG first, headless: no window and no sound until the core passes its tests.
 | 4 | Graphics (PPU) | modes and their timing, background, window and sprites, STAT and LY, rendering to a framebuffer | [dmg-acid2](https://github.com/mattcurrie/dmg-acid2) and the Mealybug Tearoom tests, comparing frames with reference images |
 | 5 | Runner and harness | a headless command line, per-instruction trace logs, the scripts that fetch the test ROMs at pinned versions and run every gate | the gates above, run in one command |
 | 6 | Later | sound (the APU), a display front end, perhaps the Game Boy Color | to be set when we get there |
+| 7 | Our own ROM | an original homebrew program or game for the DMG, written by a team member, so nitdmg has something of its own to run and show | it runs the same on nitdmg as on an established emulator |
 
 Part 1 needs nothing else, so it comes first. Part 5's harness grows along with each part.
 
@@ -17,7 +18,8 @@ Part 1 needs nothing else, so it comes first. Part 5's harness grows along with 
 
 - Written from public documentation, such as the [Pan Docs](https://gbdev.io/pandocs/). Not translated from another emulator.
 - A failure is reported, not hidden: a part may merge with known failures if they're listed here.
-- No ROM, boot ROM or test ROM is committed.
+- No ROM, boot ROM or test ROM is committed. The one exception is part 7: our own ROM's source is ours, so it lives here, and its ROM is built from that source.
+- Part 7 is an original program, not a copy or remake of an existing game.
 
 ## Results
 
