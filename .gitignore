@@ -1,0 +1,11 @@
+# build output
+*.ll
+*.o
+/nitdmg
+/build/
+# ROMs are never committed: test ROMs are fetched by pinned script (see PLAN.md)
+*.gb
+*.gbc
+*.sav
+/roms/
+/tests/vendor/
