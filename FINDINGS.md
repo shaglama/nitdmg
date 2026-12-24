@@ -2,7 +2,7 @@
 
 nitdmg is also a test of the language it's written in. This is the list of faults and rough spots met on the way, each with a small program in [findings/](findings/) that shows it alone. The compiler is the pinned one: commit `f3143f65`, with LLVM 20.1.8.
 
-No wrong code and no silent failure has turned up: every program below is refused or fails to build.
+No wrong code and no silent failure has turned up. The programs of 1 to 4 are refused or fail to build, and 5 is a proof that could be had and isn't.
 
 ## 1. A 64 KiB array inside a struct doesn't build
 
@@ -26,8 +26,18 @@ It's the family of the compiler's own open row DEF-495, which has the `llc` cras
 
 Compiling `tests/cpu/sst.npk` from this repository's root reports errors at `sst.npk:18:1`, not `tests/cpu/sst.npk:18:1`, so an editor or a terminal can't jump to the line. Any program that's refused shows it, when it's compiled from another folder.
 
+## 5. After a `pick` over an enum, the prover has forgotten what the arms set
+
+[pick_enum_proof.npk](findings/pick_enum_proof.npk). A `pick` over a `uint8` that sets a number in each arm, followed by a call that requires the number to be small, is proved. The same `pick` over an enum isn't: in the problem written for Z3 the number after the `pick` can be anything, and nothing ties it to the arms. It errs on the safe side, since the check stays in the program and only the proof is lost.
+
+*Here:* the bank numbers of a cartridge are worked out in a `pick` over the kind of controller. Giving those locals a `limit` brings the proof back, because the rule is checked where an arm sets one and known wherever it's read after.
+
 ## What fitted well
 
 - The wrapping operators beside the checked ones. `+%` is what the registers do and `+` is what the carry sums need, and the source shows which is which.
 - A generic CPU over a `Bus` trait. The test bus, the counting bus of the benchmark and the later real one each get a CPU with their bus compiled in.
 - The obligations. `scripts/prove.sh` has Z3 show that no run-time check in the CPU can fire, from the plain source with two `requires` and one `ensures`.
+- The `Bus` trait again. The CPU written against the flat test bus ran on the whole machine, and passed Blargg's `cpu_instrs`, the first time the two were put together.
+- `limit` on a field. A cartridge keeps three offsets into its ROM and RAM. The rule on them is checked when a bank is switched and known on each read, so the addition in every ROM read is proved not to overflow.
+- `pick` over an enum with no `(*)`. Leaving a cartridge controller out of any of the places that must know it is a compile error.
+- Optionals for "the byte that went out, if one did", and for a command line that makes no sense.

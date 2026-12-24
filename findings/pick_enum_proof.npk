@@ -1,0 +1,53 @@
+// After a `pick` over an enum, the prover knows nothing of what its arms set. In
+// `byte` and in `variant` each arm gives `v` a number below 100, and a number
+// below 100 is what `needs` asks for. The first is proved and the second isn't.
+//
+//   npkc pick_enum_proof.npk -o x.ll --obligations DIRECTORY
+//
+// and then z3 on the DIRECTORY's .smt2 file for each, which its first line names:
+// `byte` says unsat, proved, and `variant` says sat.
+
+mod:pick_enum_proof;
+
+enum:Side = { Left; Right; };
+
+func:needs = int64(int64:n) pure never fails
+    requires n >= 0i64 && n < 100i64 { pass n; };
+
+func:byte = int64(uint8:side) never fails {
+    int64:v = 0i64;
+    pick (side) {
+        (0u8) { v = 1i64; },
+        (*)   { v = 2i64; }
+    }
+    pass raw needs(v);
+};
+
+func:variant = int64(Side:side) never fails {
+    int64:v = 0i64;
+    pick (side) {
+        (Side.Left)  { v = 1i64; },
+        (Side.Right) { v = 2i64; }
+    }
+    pass raw needs(v);
+};
+
+func:main = int32(cstring[]:argv) {
+    Side:side = is (argv.len == 1i64) : Side.Left : Side.Right;
+    exit (raw byte(argv.len =>! uint8) + raw variant(side)) =>! int32;
+};
+
+func:failsafe = int32(Error:e) {
+    pick (e) {
+        (IntOverflow)      { exit 20i32; },
+        (RequiresViolated) { exit 25i32; },
+        (HeapOom)          { exit 28i32; },
+        (HeapBadRequest)   { exit 29i32; },
+        (WildLeak)         { exit 30i32; },
+        (Unreachable)      { exit 31i32; },
+        (StackExhausted)   { exit 32i32; },
+        (MachineFault)     { exit 33i32; },
+        (*)                { exit 99i32; }
+    }
+    exit 99i32;
+};
