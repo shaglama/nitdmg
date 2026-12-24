@@ -14,9 +14,12 @@ set -eu
 # One ROM, run by xargs below: scripts/roms.sh --one RUNNER SET ROM SECONDS EXPECTED [KEYS]
 if [ "${1:-}" = --one ]; then
     runner=$2 set=$3 rom=$4 seconds=$5 expected=$6 keys=${7:-}
+    from=tests/vendor/$set
+    [ "$set" != ours ] || from=roms
     shot=build/shots/$(printf '%s' "$set-$rom$keys" | tr -c 'A-Za-z0-9-' _).png
     code=0
-    run() { timeout 120 "$runner" "tests/vendor/$set/$rom" --seconds "$seconds" "$@" > /dev/null 2>&1 || code=$?; }
+    case $keys in @*) keys=$(cat "tests/roms/keys/${keys#@}.txt") ;; esac
+    run() { timeout 300 "$runner" "$from/$rom" --seconds "$seconds" "$@" > /dev/null 2>&1 || code=$?; }
     case $expected in
         *.png)
             run --until breakpoint --shot "$shot"
@@ -37,7 +40,7 @@ if [ "${1:-}" = --one ]; then
         0) got=pass; rm -f "$shot" ;;
         1) got=${got:-fail} ;;
         3) got="no result in $seconds seconds" ;;
-        124) got="stopped after 120 seconds of ours" ;;
+        124) got="stopped after 300 seconds of our time" ;;
         *) got="exit $code" ;;
     esac
     case $expected in
@@ -57,7 +60,7 @@ if [ "${1:-}" = --one ]; then
     exit 0
 fi
 
-sets="blargg mooneye acid2 mealybug rtc3test"
+sets="ours blargg mooneye acid2 mealybug rtc3test"
 runner=${1:-build/nitdmg}
 word=${2:-}
 [ -x "$runner" ] || die "$runner isn't built: scripts/build.sh run/nitdmg.npk"
@@ -65,7 +68,7 @@ command -v compare >/dev/null 2>&1 || die "ImageMagick is needed, to compare pic
 mkdir -p build/shots
 : > build/roms.list
 for set in $sets; do
-    [ ! -d "tests/vendor/$set" ] || grep "^$set " tests/roms/gates.txt | grep -F -e "$word" >> build/roms.list || true
+    [ $set != ours ] && [ ! -d "tests/vendor/$set" ] || grep "^$set " tests/roms/gates.txt | grep -F -e "$word" >> build/roms.list || true
 done
 [ -s build/roms.list ] || die "no ROM has \"$word\""
 xargs -P "$(nproc)" -L 1 scripts/roms.sh --one "$runner" < build/roms.list > build/roms.txt

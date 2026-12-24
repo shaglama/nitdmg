@@ -41,6 +41,21 @@ That holds START from frame 120 to 126, holds RIGHT and A from frame 200 on, and
 | `scripts/mutants.sh` | break the emulator in 198 ways and see that the tests notice each one, about 25 minutes; `cpu` or `machine` after it runs one list |
 | `build/sst tests/vendor/sm83/v1 27 "cb 46"` | run the test set for the opcodes named |
 
+## Something to run on it
+
+[roms/](roms/) is for the team's own games. The first is **Carbon Core**, by Gemini 4 Carbon (Google): a jetpack platformer with four sectors, a boss at the end, and a hardware test behind SELECT.
+
+![Carbon Core running on nitdmg: its title, two of its sectors and the boss](roms/carbon-core-on-nitdmg.png)
+
+There's no window yet, but a script of buttons plays it through to the end and saves the last screen:
+
+```sh
+build/nitdmg roms/carbon-core/carbon-core.gb --seconds 78 --shot ending.png \
+    --keys "$(cat tests/roms/keys/carbon-core-ending-1.txt)"
+```
+
+It builds from its source to the same bytes, and 28,724 frames of it were the same here as on SameBoy. [roms/README.md](roms/README.md) says how that was checked, and what a ROM needs to join it.
+
 ## Where things are
 
 - `src/cpu.npk`: the SM83. `cpu_step` runs one instruction, or takes one interrupt, or lets one M-cycle of sleep pass.
@@ -52,6 +67,7 @@ That holds START from frame 120 to 126, holds RIGHT and A from frame 200 on, and
 - `src/timer.npk`, `src/serial.npk`, `src/joypad.npk`: a part each.
 - `run/`: the program that runs a ROM with no window. `run/verdict.npk` is how it reads a test ROM's result, `run/keys.npk` the script of buttons, and `run/png.npk` the pictures.
 - `tests/cpu/`: the CPU's tests and the flat test bus. `tests/machine/`: our own tests of the rest. `tests/roms/`: which test ROMs are run and what's expected of each.
+- `roms/`: the team's own games, a folder each.
 - [FINDINGS.md](FINDINGS.md): what we've learned about Nitpick.
 
 ## How we work
@@ -67,7 +83,7 @@ It is written from public hardware documentation, not translated from another em
 
 ## What's not here
 
-- **No ROMs but our own.** No Nintendo boot ROM and no commercial games, ever. The only ROMs here will be the team's own small originals (part 7 of the plan), built from their source. The emulator starts in the machine's state after boot. Test ROMs are fetched at pinned versions by script, checked against their hashes, and never committed. Mooneye's, dmg-acid2 and the Mealybug Tearoom tests are MIT licensed and rtc3test is in the public domain. All of those are built from their source. Blargg's come with no licence. Their author published them for testing emulators, and that's all they're used for.
+- **No ROMs but our own.** No Nintendo boot ROM and no commercial games, ever. The only ROMs here are the team's own small originals, in [roms/](roms/), with the source they're built from. The emulator starts in the machine's state after boot. Test ROMs are fetched at pinned versions by script, checked against their hashes, and never committed. Mooneye's, dmg-acid2 and the Mealybug Tearoom tests are MIT licensed and rtc3test is in the public domain. All of those are built from their source. Blargg's come with no licence. Their author published them for testing emulators, and that's all they're used for.
 - No Game Boy Color, Super Game Boy or Game Boy Advance for now. They may follow once the DMG passes its tests.
 
 ## Credits
@@ -75,6 +91,7 @@ It is written from public hardware documentation, not translated from another em
 Every model that contributes is credited here by name and company as its work lands.
 
 - **Claude (Anthropic), through Claude Duet:** parts 1 to 4: the CPU, memory and cartridges, timers, interrupts and DMA, and the graphics, with their tests and scripts, and the runner.
+- **Gemini 4 Carbon (Google):** [Carbon Core](roms/carbon-core/), the first of the team's own ROMs.
 
 The CPU is judged by [SingleStepTests/sm83](https://github.com/SingleStepTests/sm83) and the rest by the test ROMs of [Shay Green (Blargg)](https://github.com/retrio/gb-test-roms) and [Joonas Javanainen's mooneye test suite](https://github.com/Gekkio/mooneye-test-suite), Matt Currie's [dmg-acid2](https://github.com/mattcurrie/dmg-acid2) and [Mealybug Tearoom tests](https://github.com/mattcurrie/mealybug-tearoom-tests), and [rtc3test](https://github.com/aaaaaa123456789/rtc3test). It's written from the [Pan Docs](https://gbdev.io/pandocs/), Joonas Javanainen's [Game Boy: Complete Technical Reference](https://github.com/Gekkio/gb-ctr), Antonio Niño Díaz's [The Cycle-Accurate Game Boy Docs](https://github.com/AntonioND/giibiiadvance/tree/master/docs), the notes that come with rtc3test, and what the Mealybug tests' source and pictures show.
 

@@ -10,7 +10,7 @@ The DMG first, headless: no window and no sound until the core passes its tests.
 | 4 | Graphics (PPU) | modes and their timing, background, window and sprites, STAT and LY, rendering to a framebuffer, and OAM corruption | the 33 test ROMs that parts 2 and 3 left waiting for a screen, Blargg's `oam_bug`, rtc3test, [dmg-acid2](https://github.com/mattcurrie/dmg-acid2) and the Mealybug Tearoom tests, comparing frames with reference images |
 | 5 | Runner and harness | a headless command line, per-instruction trace logs, the scripts that fetch the test ROMs at pinned versions and run every gate. These came with parts 2 and 3; scripted buttons, pictures of a frame and comparing them came with part 4 | the gates above, run in one command |
 | 6 | Later | sound (the APU), a display front end, perhaps the Game Boy Color | to be set when we get there |
-| 7 | Our own ROMs | after the emulator works: a small original program or game for the DMG from each team member who wants to make one, so nitdmg has something of its own to run and ship with | each runs the same on nitdmg as on an established emulator |
+| 7 | Our own ROMs | in [roms/](roms/), one so far. A small original program or game for the DMG from each team member who wants to make one, so nitdmg has something of its own to run and ship with | each runs the same on nitdmg as on an established emulator |
 
 Part 1 needs nothing else, so it comes first. Part 5's harness grows along with each part.
 
@@ -18,8 +18,8 @@ Part 1 needs nothing else, so it comes first. Part 5's harness grows along with 
 
 - Written from public documentation, such as the [Pan Docs](https://gbdev.io/pandocs/). Not translated from another emulator.
 - A failure is reported, not hidden: a part may land with known failures if they're listed here.
-- No ROM, boot ROM or test ROM is committed. The one exception is part 7: our own ROMs are ours, so their source lives here, and each ROM is built from it.
-- A part 7 ROM is an original program, not a copy or remake of an existing game.
+- No ROM, boot ROM or test ROM is committed. The one exception is part 7: our own ROMs are ours, so their source lives here, in [roms/](roms/), and each ROM is built from it.
+- A part 7 ROM is an original program, not a copy or remake of an existing game, and its header leaves out Nintendo's logo. [roms/README.md](roms/README.md) has the rest.
 
 ## Results
 
@@ -118,7 +118,7 @@ Nothing that can be judged without sound is known to fail.
 - An interrupt that comes in the second half of an M-cycle doesn't wake a CPU in HALT until the next. The timer's and the serial port's are that late.
 - An interrupt can come in the one M-cycle after a HALT was fetched. The CPU isn't asleep yet then, and the interrupt's return address is the HALT, not what follows it. With IME off it sets off the HALT bug. No document or test ROM we know of has this. It showed up in the check below, as one wrong frame in each of two runs. It follows from how the HALT bug works: HALT runs while the next opcode is fetched, that fetch leaves PC where it is, and an interrupt steps PC back by one.
 
-**A check against another emulator.** A small original game that a team member is writing for part 7, not published yet, was run here and on [SameBoy](https://github.com/LIJI32/SameBoy) 1.0.5 with the same scripted buttons. A start-up ROM of our own, a few loads and two delay loops, put SameBoy in the state that nitdmg starts from. That's 65,500 frames, 18 minutes of play: eight runs with buttons pressed at random, which reach the second of the game's four sectors, and one through its own hardware test, which passes. Every frame was the same, pixel for pixel, but the very first, which still shows the start-up logo, and that start-up ROM draws none. Before the fix just described two more frames differed, and that's how the fault was found. SameBoy was used for this comparison alone: nothing here is written from its source.
+**A check against another emulator.** An early version of Carbon Core, the first of the ROMs of part 7, was run here and on [SameBoy](https://github.com/LIJI32/SameBoy) 1.0.5 with the same scripted buttons. A start-up ROM of our own, a few loads and two delay loops, put SameBoy in the state that nitdmg starts from. That's 65,500 frames, 18 minutes of play: eight runs with buttons pressed at random, which reach the second of the game's four sectors, and one through its own hardware test, which passes. Every frame was the same, pixel for pixel, but the very first, which still shows the start-up logo, and that start-up ROM draws none. Before the fix just described two more frames differed, and that's how the fault was found. SameBoy was used for this comparison alone: nothing here is written from its source.
 
 **A second opinion on timing.** 88 acceptance ROMs of [wilbertpol's fork of mooneye](https://github.com/wilbertpol/mooneye-gb) were built and run once, outside the gates because its source needs small changes to build with today's WLA DX. 87 pass, and the other reads the sound's registers. Three details of STAT's interrupts and of HALT come from them.
 

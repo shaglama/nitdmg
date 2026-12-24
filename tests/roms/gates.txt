@@ -10,16 +10,25 @@
 #   screen:HASH   the ROM only prints its result, and this is the SHA-256 of our PNG
 #                 of the screen after SECONDS. A HASH JUDGES NOTHING BY ITSELF. Each of
 #                 these screens was looked at once, and said that every test passed.
+#                 For the team's own ROMs it notices a change and no more. roms/README.md
+#                 says how those were checked.
 #   part6         it can't pass before that part of the plan. It's run too, and if it
 #                 passes all the same the gate fails, so that this list stays true
 #   fail          it's made for another model: a failure is seen as one
 #   unfinished    it needs more than SECONDS: a run that's cut short isn't a pass
 #
-# KEYS are buttons to press, as in run/keys.npk.
+# KEYS are buttons to press, as in run/keys.npk, or `@NAME` for those in keys/NAME.txt.
 #
 # From mooneye, `acceptance` holds the ROMs its source says a DMG with an A, B or
 # C chip passes: 66 of its 75. The other nine are for a first-revision DMG, a
 # Pocket or a Super Game Boy. `emulator-only` is its cartridge tests, all 28.
+
+# --- the team's own, in roms/. Carbon Core is played by script: through all four of its
+# sectors and the boss to the end, to a game over and a new try, and through its
+# hardware test with buttons at random.
+ours carbon-core/carbon-core.gb 78 screen:ce97e64d8ae55dadff8f0424857c1ac0630f1d6306905d3f8d659253e6fb9576 @carbon-core-ending-1
+ours carbon-core/carbon-core.gb 15 screen:038ab0ad2ecbae54b1b2cbf3ae383d5c9907fdadc8399c07d81eaa564a3aaa6f @carbon-core-game-over
+ours carbon-core/carbon-core.gb 60 screen:8e43445d06da72e1e4ad2e7d1c4903c6235dfc26aa3f681323d1a72417ea385b @carbon-core-test-screen
 
 # --- Blargg's. halt_bug shows its result on the screen alone. oam_bug is all eight of its tests.
 blargg cpu_instrs/cpu_instrs.gb 60 pass

@@ -3,11 +3,14 @@
 *.o
 /nitdmg
 /build/
-# ROMs are never committed: test ROMs are fetched by pinned script (see PLAN.md)
+# ROMs are never committed: test ROMs are fetched by pinned script (see PLAN.md).
+# The team's own are the exception, and each is named here.
 *.gb
 *.gbc
 *.sav
-/roms/
+!/roms/carbon-core/carbon-core.gb
+/roms/*/build/
+/roms/*/*.map
 /tests/vendor/
 # the pinned Nitpick toolchain (scripts/toolchain.sh)
 /.nitpick
