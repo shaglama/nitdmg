@@ -1,0 +1,94 @@
+# Faults in the machine around the CPU, one a line, as in tests/cpu/mutants.txt.
+#
+#   FILE :: what's there ==> what goes in its place
+#
+# --- the timer
+src/timer.npk :: (4u8) { pass 0200hexu16; } ==> (4u8) { pass 0100hexu16; }
+src/timer.npk :: (5u8) { pass 0008hexu16; } ==> (5u8) { pass 0010hexu16; }
+src/timer.npk :: (7u8) { pass 0080hexu16; } ==> (7u8) { pass 0040hexu16; }
+src/timer.npk :: COUNTER_AFTER_BOOT = 0ABC8hexu16 ==> COUNTER_AFTER_BOOT = 0ABCChexu16
+src/timer.npk :: COUNTER_AFTER_BOOT = 0ABC8hexu16 ==> COUNTER_AFTER_BOOT = 0ABC4hexu16
+src/timer.npk ::         t.tima = t.tma; ==>         t.tima = 0u8;
+src/timer.npk ::     if ((t.counter & raw selected(t.tac)) != 0u16) { drop count(t); } ==>     
+src/timer.npk ::     if (!t.loading) { ==>     if (true) {
+src/timer.npk ::     if (t.loading) { t.tima = v; } ==>     
+src/timer.npk :: if (was && (t.counter & raw selected(t.tac)) == 0u16) { drop count(t); } ==> 
+src/timer.npk :: if (t.tima == 0u8) { t.overflowed = true; } ==> if (t.tima == 0u8) { t.overflowed = true; t.tima = t.tma; }
+src/timer.npk ::     t.counter = 0u16; ==>     t.counter = t.counter & 0FFhexu16;
+# --- the serial port
+src/serial.npk :: CLOCK_BIT = 0100hexu16 ==> CLOCK_BIT = 0080hexu16
+src/serial.npk :: (s.data << 1u8) | 1u8 ==> s.data << 1u8
+src/serial.npk :: || !s.internal || ==> ||
+src/serial.npk :: s.left = 8u8; ==> s.left = 7u8;
+src/serial.npk :: s.sending = s.data; ==> 
+src/serial.npk ::     s.sent = NIL; ==>     
+src/serial.npk :: pass 7Ehexu8 | ==> pass 7Chexu8 |
+# --- the joypad
+src/joypad.npk :: low = low | (j.held >> 4u8); ==> low = j.held >> 4u8;
+src/joypad.npk :: if ((j.rows & 10hexu8) == 0u8) ==> if ((j.rows & 20hexu8) == 0u8)
+src/joypad.npk :: pass 0C0hexu8 | j.rows ==> pass 080hexu8 | j.rows
+# --- cartridges
+src/cartridge.npk :: raw not_zero(v & 1Fhexu8) ==> v & 1Fhexu8
+src/cartridge.npk :: raw not_zero(v & 1Fhexu8) ==> raw not_zero(v) & 1Fhexu8
+src/cartridge.npk :: raw not_zero(v & 7Fhexu8) ==> raw not_zero(v & 1Fhexu8)
+src/cartridge.npk :: raw not_zero(v & 0Fhexu8) ==> v & 0Fhexu8
+src/cartridge.npk :: c.bank_high = v & 3u8; ==> c.bank_high = v & 1u8;
+src/cartridge.npk :: if (c.advanced) { first = high * 32i64; ram = high; } ==> if (c.advanced) { ram = high; }
+src/cartridge.npk :: if (c.advanced) { first = high * 32i64; ram = high; } ==> first = high * 32i64; ram = high;
+src/cartridge.npk :: if (c.advanced) { first = high * 16i64; ram = high; } ==> if (c.advanced) { first = high * 32i64; ram = high; }
+src/cartridge.npk :: second = high * 16i64 + (low & 0Fhexi64); ==> second = high * 16i64 + low;
+src/cartridge.npk :: pass (v & 0Fhexu8) == 0Ahexu8; ==> pass v == 0Ahexu8;
+src/cartridge.npk :: if ((addr & 0100hexu16) == 0u16) { ==> if ((addr & 2000hexu16) == 0u16) {
+src/cartridge.npk :: | 0F0hexu8; } ==> ; }
+src/cartridge.npk ::     if (!c.ram_on) { pass 0FFhexu8; } ==>     
+src/cartridge.npk ::     if (!c.ram_on) { pass NIL; } ==>     
+src/cartridge.npk :: (0u16, 1u16) { c.ram_on = v == 0Ahexu8; } ==> (0u16, 1u16) { c.ram_on = raw opens(v); }
+src/cartridge.npk :: (3u16)       { c.bank_high = v & 1u8; } ==> (3u16)       { c.bank_high = 0u8; }
+src/cartridge.npk :: second = high * 256i64 + low; ram = c.ram_select => int64; ==> second = high * 256i64 + low;
+src/cartridge.npk :: ram_on: mapper == Mapper.Plain, ==> ram_on: false,
+src/cartridge.npk :: (03hex) { pass 4i64 * RAM_BANK; } ==> (03hex) { pass RAM_BANK; }
+src/cartridge.npk :: (04hex) { pass 16i64 * RAM_BANK; } ==> (04hex) { pass 8i64 * RAM_BANK; }
+src/cartridge.npk ::     pass !filler; ==>     pass true;
+src/cartridge.npk :: sum = sum -% c.rom[i] -% 1u8; ==> sum = sum -% c.rom[i];
+src/cartridge.npk :: bank_low: 1u8, ==> bank_low: 0u8,
+# --- the MBC3's clock
+src/clock.npk ::     if (c.seconds != 60u8) { pass NIL; } ==>     if (c.seconds < 60u8) { pass NIL; }
+src/clock.npk ::     if (c.hours != 24u8) { pass NIL; } ==>     if (c.hours < 24u8) { pass NIL; }
+src/clock.npk ::     if (c.days == 0u16) { c.carry = true; } ==>     c.carry = c.days == 0u16;
+src/clock.npk :: if (!c.halted) { ==> if (true) {
+src/clock.npk ::         c.part = part; ==>         c.part = 0i64;
+src/clock.npk :: if (c.armed && v == 1u8) { ==> if (v == 1u8) {
+src/clock.npk :: c.seconds = v & 3Fhexu8; c.part = 0i64; ==> c.seconds = v & 3Fhexu8;
+src/clock.npk :: c.minutes = v & 3Fhexu8; ==> c.minutes = v & 3Fhexu8; c.part = 0i64;
+src/clock.npk :: c.hours = v & 1Fhexu8; ==> c.hours = v;
+src/clock.npk ::     c.seen = now; ==>     
+src/clock.npk :: (c.days & 0FFhexu16) | ==> 
+# --- the machine
+src/machine.npk :: m.dma.wait = 2u8; ==> m.dma.wait = 1u8;
+src/machine.npk :: m.dma.wait = 2u8; ==> m.dma.wait = 3u8;
+src/machine.npk ::         if (m.dma.busy) { pass 0FFhexu8; } ==>         
+src/machine.npk :: if (raw taken(m, addr)) { pass m.dma.byte; } ==> 
+src/machine.npk :: if (raw taken(m, addr)) { pass NIL; } ==> 
+src/machine.npk :: pass m.dma.busy && raw in_vram(addr) == raw in_vram((m.dma.page => uint16) << 8u16); ==> pass m.dma.busy;
+src/machine.npk :: if (!m.dma.busy && at < OAM_SIZE) ==> if (at < OAM_SIZE)
+src/machine.npk :: m.dma.source = v; m.dma.wait ==> m.dma.source = v; m.dma.page = v; m.dma.wait
+src/machine.npk :: : m.oam[at] : 0u8; ==> : m.oam[at] : 0FFhexu8;
+src/machine.npk :: pass 0F8hexu8 | m.timer.tac; ==> pass m.timer.tac;
+src/machine.npk :: pass 0E0hexu8 | m.requested; ==> pass m.requested;
+src/machine.npk :: requested: INT_VBLANK, ==> requested: 0u8,
+src/machine.npk :: drop request(m, INT_SERIAL); ==> 
+src/machine.npk :: drop request(m, INT_TIMER); ==> drop request(m, INT_STAT);
+src/machine.npk ::         self.stopped = true; ==>         
+src/machine.npk ::         drop div_reset(@self.timer); ==>         
+src/machine.npk :: { if (raw joyp_write(@m.joypad, v)) { drop request(m, INT_JOYPAD); } } ==> { discard(raw joyp_write(@m.joypad, v)); }
+src/machine.npk :: self.requested & ~(1u8 << (line & 7u8)); ==> 0u8;
+src/machine.npk :: pass self.requested & self.enabled & 1Fhexu8; ==> pass self.requested & self.enabled & 0Fhexu8;
+src/clock.npk ::     if (c.minutes != 60u8) { pass NIL; } ==>     if (c.minutes < 60u8) { pass NIL; }
+# --- waking from HALT, and an interrupt that comes with the fetch
+src/cpu.npk :: c.woken = true; ==> 
+src/cpu.npk :: if (c.woken) { op = raw bus.glance(c.pc); c.woken = false; } ==> if (c.woken) { op = raw bus.glance(c.pc); }
+# --- how results are read
+run/verdict.npk :: "Failed")) { pass Verdict.Failed; } ==> "Failed")) { pass Verdict.Passed; }
+run/verdict.npk :: && c.l == 34u8 ==> 
+run/nitdmg.npk :: if (v == Verdict.Failed) { exit 1i32; } ==> 
+run/nitdmg.npk :: if (v == Verdict.Running && o.test != Test.None) { exit 3i32; } ==> 

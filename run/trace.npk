@@ -1,0 +1,32 @@
+// One line of text for each instruction, written before it runs:
+//
+//   A:01 F:B0 B:00 C:13 D:00 E:D8 H:01 L:4D SP:FFFE PC:0100 PCMEM:00,C3,13,02
+//
+// It's the layout Gameboy Doctor reads, and several emulators write it, so two
+// traces of the same ROM can be compared with `diff`.
+
+mod:trace;
+
+use "../src/alu.npk".{flags_byte};
+use "../src/cpu.npk".{Cpu};
+use "../src/machine.npk".{Machine, machine_peek};
+
+func:digit = string(uint8:v) {
+    int64:n = (v & 0Fhexu8) => int64;
+    pass relay string_slice("0123456789ABCDEF", n, n + 1i64);
+};
+
+pub func:hex8 = string(uint8:v) { pass (relay digit(v >> 4u8)) + (relay digit(v)); };
+
+pub func:hex16 = string(uint16:v) {
+    pass (relay hex8((v >> 8u16) =>! uint8)) + (relay hex8(v =>! uint8));
+};
+
+pub func:trace_line = string(Cpu->:c, Machine->:m) {
+    uint16:pc = c.pc;
+    pass `A:&{relay hex8(c.a)} F:&{relay hex8(raw flags_byte(c.f))} ` +
+        `B:&{relay hex8(c.b)} C:&{relay hex8(c.c)} D:&{relay hex8(c.d)} E:&{relay hex8(c.e)} ` +
+        `H:&{relay hex8(c.h)} L:&{relay hex8(c.l)} SP:&{relay hex16(c.sp)} PC:&{relay hex16(pc)} ` +
+        `PCMEM:&{relay hex8(raw machine_peek(m, pc))},&{relay hex8(raw machine_peek(m, pc +% 1u16))},` +
+        `&{relay hex8(raw machine_peek(m, pc +% 2u16))},&{relay hex8(raw machine_peek(m, pc +% 3u16))}`;
+};

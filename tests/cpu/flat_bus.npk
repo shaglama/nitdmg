@@ -75,6 +75,8 @@ impl:FlatBus:Bus = {
         pass NIL;
     };
 
+    func:glance = uint8(FlatBus->:self, uint16:addr) never fails { pass self.ram[addr => int64]; };
+
     func:pending = uint8(FlatBus->:self) never fails {
         if (!self.live_interrupts) { pass 0u8; }
         pass self.ram[0FFFFhexi64] & self.ram[0FF0Fhexi64] & 1Fhexu8;

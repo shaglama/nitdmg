@@ -40,3 +40,11 @@ fetch_commit() {
     fi
     [ "$(git -C "$3" rev-parse HEAD)" = "$2" ] || die "$3 is not at $2"
 }
+
+# The test ROMs. Blargg's come built. Mooneye's are built here from their source,
+# with the WLA DX assembler: 10.8 made the ROMs in tests/roms/SHA256SUMS.
+BLARGG_REPO=https://github.com/retrio/gb-test-roms.git
+BLARGG_COMMIT=c240dd7d700e5c0b00a7bbba52b53e4ee67b5f15
+MOONEYE_REPO=https://github.com/Gekkio/mooneye-test-suite.git
+MOONEYE_COMMIT=31510e12eea6286d36eea060a6adde755e1067aa
+NIXPKGS_COMMIT=1e69be93f90631933f1b6cb823bc985c152d2575

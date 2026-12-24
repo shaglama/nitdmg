@@ -1,0 +1,60 @@
+// How the test ROMs say what they found.
+//
+// Blargg's print to the link port, and the text ends in "Passed" or "Failed".
+// The later ones write to the cartridge's RAM instead: a signature at A001, the
+// text from A004, and at A000 the result, 80 for as long as the test runs.
+//
+// Mooneye's put the result in the registers and run LD B, B: Fibonacci numbers
+// for a pass, 42 in each for a failure.
+
+mod:verdict;
+
+use "../src/cartridge.npk".{Cartridge};
+use "../src/cpu.npk".{Cpu};
+
+pub enum:Test = { None; Blargg; Mooneye; };
+pub enum:Verdict = { Running; Passed; Failed; };
+
+func:ends_with = bool(string:s, string:tail) never fails {
+    int64:from = s.len - tail.len;
+    if (from < 0i64) { pass false; }
+    for (int64:i in 0i64...tail.len) {
+        if (s.ptr[from + i] != tail.ptr[i]) { pass false; }
+    }
+    pass true;
+};
+
+// `said` is what has come out of the link port so far.
+pub func:blargg_said = Verdict(string:said) never fails {
+    if (raw ends_with(said, "Passed")) { pass Verdict.Passed; }
+    if (raw ends_with(said, "Failed")) { pass Verdict.Failed; }
+    pass Verdict.Running;
+};
+
+// The byte at A000, once the signature is there. A test that hasn't started may
+// have written the signature and not the 80, so a result counts only after an
+// 80 was seen: the runner sees to that.
+pub func:blargg_status = uint8?(Cartridge->:c) never fails {
+    if (c.ram.len < 4i64) { pass NIL; }
+    if (c.ram[1i64] != 0DEhexu8 || c.ram[2i64] != 0B0hexu8 || c.ram[3i64] != 61hexu8) { pass NIL; }
+    pass c.ram[0i64];
+};
+
+// The text at A004, up to its zero.
+pub func:blargg_text = string(Cartridge->:c) never fails {
+    int64:n = c.ram.len;
+    int64:stop = 4i64;
+    while (stop < n && c.ram[stop] != 0u8) decreases n - stop { stop = stop + 1i64; }
+    if (stop >= n) { pass ""; }
+    uint8[]:text = c.ram[4i64...stop];
+    pass string_concat(string_from_bytes(text.ptr, text.len), "");
+};
+
+// To be asked when the next instruction is LD B, B.
+pub func:mooneye_says = Verdict(Cpu->:c) never fails {
+    if (c.b == 3u8 && c.c == 5u8 && c.d == 8u8 && c.e == 13u8 && c.h == 21u8 && c.l == 34u8) { pass Verdict.Passed; }
+    if (c.b == 42hexu8 && c.c == 42hexu8 && c.d == 42hexu8 && c.e == 42hexu8 && c.h == 42hexu8 && c.l == 42hexu8) {
+        pass Verdict.Failed;
+    }
+    pass Verdict.Running;
+};

@@ -1,0 +1,535 @@
+// What the test ROMs leave open about the machine around the CPU: the MBC3 and
+// its clock, the MBC5's RAM, the joypad, STOP, the serial port's data, the DMA's
+// hold on the buses, and cartridges that can't be loaded.
+//
+// THESE ARE THIS PROJECT'S OWN TESTS, not an outside judge. Each says what the
+// document named in the source file it tests says. The ones about the DMA say
+// where they go further.
+
+mod:parts;
+
+use "../../.nitpick/lib/nio.npk".*;
+use "../../src/bus.npk".{Bus};
+use "../../src/cartridge.npk".*;
+use "../../src/clock.npk".{SECOND};
+use "../../src/cpu.npk".*;
+use "../../src/joypad.npk".*;
+use "../../src/machine.npk".*;
+use "../../src/serial.npk".{serial_take};
+use "../../run/verdict.npk".*;
+use "../tally.npk".*;
+
+error:CannotPrint;
+error:CannotLoad;
+
+// --- a cartridge made here: every bank starts with its own number ------------------------------
+
+func:image = buffer(uint8:kind, int64:banks, uint8:ram) never fails {
+    buffer:rom = buffer_new(banks * ROM_BANK);
+    for (int64:bank in 0i64...banks) {
+        rom[bank * ROM_BANK] = bank =>! uint8;
+        rom[bank * ROM_BANK + 1i64] = (bank >> 8i64) =>! uint8;
+    }
+    rom[0147hexi64] = kind;
+    rom[0149hexi64] = ram;
+    pass rom;
+};
+
+func:machine = Machine(uint8:kind, int64:banks, uint8:ram) {
+    buffer:rom = raw image(kind, banks, ram);
+    Cartridge:cart = relay cartridge_from(rom[0i64...banks * ROM_BANK]);
+    pass raw machine_after_boot(move(cart));
+};
+
+func:put = NIL(Machine->:m, uint16:addr, uint8:v) never fails { pass raw m.write(addr, v); };
+func:get = uint8(Machine->:m, uint16:addr) never fails { pass raw m.read(addr); };
+
+func:wait = NIL(Machine->:m, int64:cycles) never fails {
+    for (int64:i in 0i64...cycles) { drop m.idle(); }
+    pass NIL;
+};
+
+// Seconds pass at once: the clock goes by the count of M-cycles.
+func:later = NIL(Machine->:m, int64:seconds) never fails {
+    m.cycles = m.cycles +% (seconds *% SECOND);
+    pass NIL;
+};
+
+// The number of the ROM bank at 4000.
+func:high_bank = int64(Machine->:m) never fails {
+    pass ((raw get(m, 4001hexu16) => int64) << 8i64) | (raw get(m, 4000hexu16) => int64);
+};
+
+// --- banks -----------------------------------------------------------------------------------------
+
+func:mbc3 = NIL(Tally->:t, NioW->:out) {
+    Machine:m = relay machine(13hexu8, 128i64, 3u8);
+    relay check(t, out, "MBC3 starts with bank 1 at 4000", raw high_bank(@m) == 1i64);
+    bool:all = true;
+    for (int64:bank in 1i64..127i64) {
+        drop put(@m, 2000hexu16, bank =>! uint8);
+        if (raw high_bank(@m) != bank) { all = false; }
+    }
+    relay check(t, out, "MBC3 reaches every bank from 1 to 127, 20, 40 and 60 among them", all);
+    drop put(@m, 3FFFhexu16, 0u8);
+    relay check(t, out, "and takes 0 for 1", raw high_bank(@m) == 1i64);
+    drop put(@m, 2000hexu16, 85hexu8);
+    relay check(t, out, "its bank register has seven bits", raw high_bank(@m) == 5i64);
+    relay check(t, out, "bank 0 stays where it is", raw get(@m, 0000hexu16) == 0u8);
+
+    drop put(@m, 0A000hexu16, 55hexu8);
+    relay check(t, out, "its RAM is shut at first", raw get(@m, 0A000hexu16) == 0FFhexu8);
+    drop put(@m, 0000hexu16, 0Ahexu8);
+    relay check(t, out, "and a write to it then was lost", raw get(@m, 0A000hexu16) == 0u8);
+    for (uint8:bank in 0u8..3u8) {
+        drop put(@m, 4000hexu16, bank);
+        drop put(@m, 0BFFFhexu16, 0A0hexu8 | bank);
+    }
+    bool:kept = true;
+    for (uint8:bank in 0u8..3u8) {
+        drop put(@m, 4000hexu16, bank);
+        if (raw get(@m, 0BFFFhexu16) != (0A0hexu8 | bank)) { kept = false; }
+    }
+    relay check(t, out, "it has four RAM banks", kept);
+    drop put(@m, 4000hexu16, 8u8);
+    relay check(t, out, "with no clock on the board its registers read FF", raw get(@m, 0A000hexu16) == 0FFhexu8);
+    drop put(@m, 0000hexu16, 0u8);
+    drop put(@m, 4000hexu16, 0u8);
+    relay check(t, out, "and the RAM shuts again", raw get(@m, 0BFFFhexu16) == 0FFhexu8);
+    pass NIL;
+};
+
+func:mbc5 = NIL(Tally->:t, NioW->:out) {
+    Machine:m = relay machine(1Bhexu8, 512i64, 4u8);
+    relay check(t, out, "MBC5 starts with bank 1 at 4000", raw high_bank(@m) == 1i64);
+    drop put(@m, 2000hexu16, 0u8);
+    relay check(t, out, "and bank 0 can go there", raw high_bank(@m) == 0i64);
+    drop put(@m, 3000hexu16, 0FFhexu8);
+    drop put(@m, 2FFFhexu16, 23hexu8);
+    relay check(t, out, "the ninth bit is at 3000, and is one bit", raw high_bank(@m) == 0123hexi64);
+    drop put(@m, 0000hexu16, 0Ahexu8);
+    for (uint8:bank in 0u8..15u8) {
+        drop put(@m, 4000hexu16, bank);
+        drop put(@m, 0A123hexu16, 0C0hexu8 | bank);
+    }
+    bool:kept = true;
+    for (uint8:bank in 0u8..15u8) {
+        drop put(@m, 4000hexu16, bank);
+        if (raw get(@m, 0A123hexu16) != (0C0hexu8 | bank)) { kept = false; }
+    }
+    relay check(t, out, "it has sixteen RAM banks", kept);
+    drop put(@m, 6000hexu16, 0u8);
+    relay check(t, out, "a write to 6000 does nothing", raw get(@m, 0A123hexu16) == 0CFhexu8);
+    drop put(@m, 0000hexu16, 1Ahexu8);
+    relay check(t, out, "1A doesn't open its RAM", raw get(@m, 0A123hexu16) == 0FFhexu8);
+    pass NIL;
+};
+
+func:no_mapper = NIL(Tally->:t, NioW->:out) {
+    Machine:m = relay machine(00hexu8, 2i64, 0u8);
+    drop put(@m, 2000hexu16, 0u8);
+    relay check(t, out, "with no controller bank 1 stays at 4000", raw high_bank(@m) == 1i64);
+    drop put(@m, 0A000hexu16, 1u8);
+    relay check(t, out, "and nothing is at A000", raw get(@m, 0A000hexu16) == 0FFhexu8);
+    Machine:n = relay machine(09hexu8, 2i64, 2u8);
+    drop put(@n, 0BFFFhexu16, 77hexu8);
+    relay check(t, out, "unless it has RAM, which is always open", raw get(@n, 0BFFFhexu16) == 77hexu8);
+    pass NIL;
+};
+
+func:loading = NIL(Tally->:t, NioW->:out) {
+    buffer:short = buffer_new(014Fhexi64);
+    Result<Cartridge>:a = cartridge_from(short[0i64...014Fhexi64]);
+    relay check(t, out, "a file with no room for a header isn't a cartridge", a.is_error);
+    buffer:long = buffer_new(8388609i64);
+    Result<Cartridge>:b = cartridge_from(long[0i64...8388609i64]);
+    relay check(t, out, "nor is one over 8 MiB", b.is_error);
+    buffer:camera = raw image(0FChexu8, 2i64, 0u8);
+    Result<Cartridge>:c = cartridge_from(camera[0i64...2i64 * ROM_BANK]);
+    relay check(t, out, "nor is a kind that isn't here", c.is_error);
+
+    buffer:odd = raw image(00hexu8, 2i64, 0u8);
+    Cartridge:d = relay cartridge_from(odd[0i64...5000hexi64]);
+    relay check(t, out, "a file that stops early is filled up with FF",
+        d.rom.len == 2i64 * ROM_BANK && d.rom[4FFFhexi64] == 0u8 && d.rom[5000hexi64] == 0FFhexu8);
+
+    // 25 bytes, each less one: from a header of zeros but for the kind.
+    buffer:plain = raw image(03hexu8, 2i64, 2u8);
+    Cartridge:e = relay cartridge_from(plain[0i64...2i64 * ROM_BANK]);
+    relay check(t, out, "the header's checksum is worked out as the boot ROM does",
+        raw header_checksum(@e) == (0u8 -% 25u8 -% 3u8 -% 2u8));
+
+    // A blank header repeats too, but it isn't a logo.
+    buffer:blank = raw image(01hexu8, 64i64, 0u8);
+    Cartridge:f = relay cartridge_from(blank[0i64...64i64 * ROM_BANK]);
+    relay check(t, out, "a 1 MiB MBC1 with no logo isn't a multicart", f.mapper == Mapper.Mbc1);
+    blank[0104hexi64] = 1u8;
+    blank[40104hexi64] = 1u8;
+    Cartridge:g = relay cartridge_from(blank[0i64...64i64 * ROM_BANK]);
+    relay check(t, out, "one with the same logo in its second game is", g.mapper == Mapper.Mbc1Multicart);
+    pass NIL;
+};
+
+// --- the MBC3's clock ---------------------------------------------------------------------------------
+
+func:latch = NIL(Machine->:m) never fails {
+    drop put(m, 6000hexu16, 0u8);
+    drop put(m, 6000hexu16, 1u8);
+    pass NIL;
+};
+
+func:clock_put = NIL(Machine->:m, uint8:which, uint8:v) never fails {
+    drop put(m, 4000hexu16, which);
+    drop put(m, 0A000hexu16, v);
+    pass NIL;
+};
+
+func:set = NIL(Machine->:m, uint8:s, uint8:min, uint8:h, uint8:dl, uint8:dh) never fails {
+    drop clock_put(m, 08hexu8, s);
+    drop clock_put(m, 09hexu8, min);
+    drop clock_put(m, 0Ahexu8, h);
+    drop clock_put(m, 0Bhexu8, dl);
+    drop clock_put(m, 0Chexu8, dh);
+    pass NIL;
+};
+
+func:reads = bool(Machine->:m, uint8:s, uint8:min, uint8:h, uint8:dl, uint8:dh) never fails {
+    uint8[5]:want = [s, min, h, dl, dh];
+    for (uint8:i in 0u8..4u8) {
+        drop put(m, 4000hexu16, 8u8 + i);
+        if (raw get(m, 0A000hexu16) != want[i => int64]) { pass false; }
+    }
+    pass true;
+};
+
+func:clocks = NIL(Tally->:t, NioW->:out) {
+    Machine:m = relay machine(10hexu8, 4i64, 3u8);
+    drop put(@m, 0000hexu16, 0Ahexu8);
+    drop set(@m, 0u8, 0u8, 0u8, 0u8, 0u8);
+    drop latch(@m);
+    relay check(t, out, "the clock can be set to zero", raw reads(@m, 0u8, 0u8, 0u8, 0u8, 0u8));
+    drop later(@m, 5i64);
+    relay check(t, out, "what was latched stays while it runs", raw reads(@m, 0u8, 0u8, 0u8, 0u8, 0u8));
+    drop put(@m, 6000hexu16, 1u8);
+    relay check(t, out, "a 01 with no 00 before it latches nothing", raw reads(@m, 0u8, 0u8, 0u8, 0u8, 0u8));
+    drop latch(@m);
+    relay check(t, out, "five seconds later it says five", raw reads(@m, 5u8, 0u8, 0u8, 0u8, 0u8));
+
+    drop later(@m, 90061i64);
+    drop latch(@m);
+    relay check(t, out, "and a day, an hour, a minute and a second after that",
+        raw reads(@m, 6u8, 1u8, 1u8, 1u8, 0u8));
+
+    drop set(@m, 59u8, 59u8, 23u8, 0FFhexu8, 0u8);
+    drop later(@m, 1i64);
+    drop latch(@m);
+    relay check(t, out, "day 255 turns into day 256", raw reads(@m, 0u8, 0u8, 0u8, 0u8, 1u8));
+    drop set(@m, 59u8, 59u8, 23u8, 0FFhexu8, 1u8);
+    drop later(@m, 1i64);
+    drop latch(@m);
+    relay check(t, out, "day 511 turns into day 0 with the carry set", raw reads(@m, 0u8, 0u8, 0u8, 0u8, 80hexu8));
+    drop later(@m, 86400i64);
+    drop latch(@m);
+    relay check(t, out, "which stays until it's cleared", raw reads(@m, 0u8, 0u8, 0u8, 1u8, 80hexu8));
+
+    drop set(@m, 10u8, 0u8, 0u8, 0u8, 40hexu8);
+    drop later(@m, 100i64);
+    drop latch(@m);
+    relay check(t, out, "halted, it doesn't run", raw reads(@m, 10u8, 0u8, 0u8, 0u8, 40hexu8));
+    drop clock_put(@m, 0Chexu8, 0u8);
+    drop later(@m, 3i64);
+    drop latch(@m);
+    relay check(t, out, "and goes on from where it was", raw reads(@m, 13u8, 0u8, 0u8, 0u8, 0u8));
+
+    // From here on it's what rtc3test describes.
+    drop set(@m, 0FFhexu8, 0FFhexu8, 0FFhexu8, 0FFhexu8, 0FFhexu8);
+    drop latch(@m);
+    relay check(t, out, "only the bits a register has are kept",
+        raw reads(@m, 3Fhexu8, 3Fhexu8, 1Fhexu8, 0FFhexu8, 0C1hexu8));
+    drop set(@m, 60u8, 63u8, 28u8, 7u8, 0u8);
+    drop later(@m, 1i64);
+    drop latch(@m);
+    relay check(t, out, "a second past 59 counts on", raw reads(@m, 61u8, 63u8, 28u8, 7u8, 0u8));
+    drop later(@m, 3i64);
+    drop latch(@m);
+    relay check(t, out, "from 63 to 0, with no carry into the minutes", raw reads(@m, 0u8, 63u8, 28u8, 7u8, 0u8));
+    drop later(@m, 60i64);
+    drop latch(@m);
+    relay check(t, out, "minutes do the same", raw reads(@m, 0u8, 0u8, 28u8, 7u8, 0u8));
+    drop set(@m, 59u8, 59u8, 31u8, 7u8, 0u8);
+    drop later(@m, 1i64);
+    drop latch(@m);
+    relay check(t, out, "and hours, from 31", raw reads(@m, 0u8, 0u8, 0u8, 7u8, 0u8));
+
+    drop set(@m, 59u8, 61u8, 28u8, 7u8, 0u8);
+    drop later(@m, 1i64);
+    drop latch(@m);
+    relay check(t, out, "a minute past 59 counts on", raw reads(@m, 0u8, 62u8, 28u8, 7u8, 0u8));
+    drop set(@m, 59u8, 59u8, 28u8, 7u8, 0u8);
+    drop later(@m, 1i64);
+    drop latch(@m);
+    relay check(t, out, "and an hour past 23", raw reads(@m, 0u8, 0u8, 29u8, 7u8, 0u8));
+
+    // Half a second in, writing the minutes leaves the half and the seconds don't.
+    drop set(@m, 0u8, 0u8, 0u8, 0u8, 0u8);
+    m.cycles = m.cycles +% (SECOND / 2i64);
+    drop clock_put(@m, 09hexu8, 5u8);
+    m.cycles = m.cycles +% (SECOND / 2i64);
+    drop latch(@m);
+    relay check(t, out, "writing the minutes doesn't touch the second that's running",
+        raw reads(@m, 1u8, 5u8, 0u8, 0u8, 0u8));
+    drop clock_put(@m, 08hexu8, 0u8);
+    m.cycles = m.cycles +% (SECOND / 2i64);
+    drop clock_put(@m, 08hexu8, 0u8);
+    m.cycles = m.cycles +% (SECOND / 2i64);
+    drop latch(@m);
+    relay check(t, out, "writing the seconds starts it over", raw reads(@m, 0u8, 5u8, 0u8, 0u8, 0u8));
+
+    drop put(@m, 4000hexu16, 0Dhexu8);
+    relay check(t, out, "there's no register at 0D", raw get(@m, 0A000hexu16) == 0FFhexu8);
+    drop put(@m, 4000hexu16, 0u8);
+    drop put(@m, 0A000hexu16, 99hexu8);
+    drop put(@m, 4000hexu16, 8u8);
+    drop put(@m, 0A000hexu16, 1u8);
+    drop put(@m, 4000hexu16, 0u8);
+    relay check(t, out, "and the RAM is still there behind it", raw get(@m, 0A000hexu16) == 99hexu8);
+    pass NIL;
+};
+
+// --- the memory map ---------------------------------------------------------------------------------------
+
+func:memory = NIL(Tally->:t, NioW->:out) {
+    Machine:m = relay machine(00hexu8, 2i64, 0u8);
+    drop put(@m, 0C123hexu16, 11hexu8);
+    drop put(@m, 0DDFFhexu16, 22hexu8);
+    relay check(t, out, "E000-FDFF is WRAM again",
+        raw get(@m, 0E123hexu16) == 11hexu8 && raw get(@m, 0FDFFhexu16) == 22hexu8);
+    drop put(@m, 0F000hexu16, 33hexu8);
+    relay check(t, out, "to write as well", raw get(@m, 0D000hexu16) == 33hexu8);
+    drop put(@m, 8000hexu16, 44hexu8);
+    drop put(@m, 9FFFhexu16, 55hexu8);
+    relay check(t, out, "VRAM holds what's put there",
+        raw get(@m, 8000hexu16) == 44hexu8 && raw get(@m, 9FFFhexu16) == 55hexu8);
+    drop put(@m, 0FEA0hexu16, 66hexu8);
+    relay check(t, out, "FEA0-FEFF reads 00 and keeps nothing",
+        raw get(@m, 0FEA0hexu16) == 0u8 && raw get(@m, 0FEFFhexu16) == 0u8);
+    drop put(@m, 0FF80hexu16, 77hexu8);
+    drop put(@m, 0FFFEhexu16, 88hexu8);
+    drop put(@m, 0FFFFhexu16, 99hexu8);
+    relay check(t, out, "HRAM ends at FFFE, and IE keeps all eight bits",
+        raw get(@m, 0FF80hexu16) == 77hexu8 && raw get(@m, 0FFFEhexu16) == 88hexu8
+        && raw get(@m, 0FFFFhexu16) == 99hexu8);
+    int64:from = m.cycles;
+    discard(raw get(@m, 0C000hexu16));
+    drop put(@m, 0C000hexu16, 0u8);
+    drop m.idle();
+    relay check(t, out, "a read, a write and an idle are one M-cycle each", m.cycles - from == 3i64);
+    pass NIL;
+};
+
+// --- the joypad and STOP ----------------------------------------------------------------------------------------
+
+func:joypads = NIL(Tally->:t, NioW->:out) {
+    Machine:m = relay machine(00hexu8, 2i64, 0u8);
+    relay check(t, out, "JOYP starts as CF", raw get(@m, 0FF00hexu16) == 0CFhexu8);
+    relay check(t, out, "and IF as E1, with a VBlank waiting", raw get(@m, 0FF0Fhexu16) == 0E1hexu8);
+    drop put(@m, 0FF0Fhexu16, 0u8);
+    drop put(@m, 0FF00hexu16, 20hexu8);
+    drop machine_hold(@m, DOWN | A);
+    relay check(t, out, "the direction row shows DOWN and not A", raw get(@m, 0FF00hexu16) == 0E7hexu8);
+    relay check(t, out, "pressing it requests the interrupt", raw get(@m, 0FF0Fhexu16) == 0F0hexu8);
+    drop put(@m, 0FFFFhexu16, 0F0hexu8);
+    relay check(t, out, "and the CPU sees it once it's enabled", raw m.pending() == 10hexu8);
+    drop put(@m, 0FF0Fhexu16, 0u8);
+    drop machine_hold(@m, DOWN | A);
+    drop machine_hold(@m, A);
+    relay check(t, out, "holding it or letting go doesn't", raw get(@m, 0FF0Fhexu16) == 0E0hexu8);
+    drop machine_hold(@m, A | START);
+    relay check(t, out, "nor does a button in the other row", raw get(@m, 0FF0Fhexu16) == 0E0hexu8);
+    drop put(@m, 0FF00hexu16, 10hexu8);
+    relay check(t, out, "the button row shows START and A", raw get(@m, 0FF00hexu16) == 0D6hexu8);
+    relay check(t, out, "and selecting it with one held requests the interrupt", raw get(@m, 0FF0Fhexu16) == 0F0hexu8);
+    drop put(@m, 0FF00hexu16, 30hexu8);
+    relay check(t, out, "with no row selected every line is high", raw get(@m, 0FF00hexu16) == 0FFhexu8);
+    drop put(@m, 0FF00hexu16, 0u8);
+    drop machine_hold(@m, LEFT | SELECT | B);
+    relay check(t, out, "with both, a line is low for either", raw get(@m, 0FF00hexu16) == 0C9hexu8);
+    drop machine_hold(@m, RIGHT | UP);
+    relay check(t, out, "RIGHT and UP have lines of their own", raw get(@m, 0FF00hexu16) == 0CAhexu8);
+    pass NIL;
+};
+
+func:stopping = NIL(Tally->:t, NioW->:out) {
+    Machine:m = relay machine(00hexu8, 2i64, 0u8);
+    m.cart.rom[0100hexi64] = 10hexu8;                               // STOP and its second byte; INC B
+    m.cart.rom[0102hexi64] = 04hexu8;
+    drop put(@m, 0FF07hexu16, 5u8);
+    drop put(@m, 0FF05hexu16, 0u8);
+    Cpu:c = raw cpu_after_boot(0u8);
+    for (int64:i in 0i64...1000i64) { drop cpu_step(@c, @m); }
+    relay check(t, out, "in STOP mode DIV is zero and stands still, and TIMA with it",
+        c.mode == Mode.Stopped && raw machine_peek(@m, 0FF04hexu16) == 0u8
+        && m.timer.counter == 0u16 && raw machine_peek(@m, 0FF05hexu16) <= 1u8);
+    drop machine_hold(@m, START);
+    drop cpu_step(@c, @m);
+    relay check(t, out, "a button wakes it", c.mode == Mode.Running && c.b == 1u8 && m.timer.counter == 4u16);
+    drop wait(@m, 64i64);
+    relay check(t, out, "and DIV goes on", raw machine_peek(@m, 0FF04hexu16) == 1u8);
+    pass NIL;
+};
+
+// --- the serial port ----------------------------------------------------------------------------------------------
+
+func:serials = NIL(Tally->:t, NioW->:out) {
+    Machine:m = relay machine(00hexu8, 2i64, 0u8);
+    drop put(@m, 0FF0Fhexu16, 0u8);
+    drop put(@m, 0FF01hexu16, 5Ahexu8);
+    drop put(@m, 0FF04hexu16, 0u8);
+    drop put(@m, 0FF02hexu16, 81hexu8);
+    relay check(t, out, "SC shows a transfer going on", raw get(@m, 0FF02hexu16) == 0FFhexu8);
+    drop wait(@m, 128i64 * 3i64 - 2i64);
+    relay check(t, out, "three bits on, SB is part new and part old", raw machine_peek(@m, 0FF01hexu16) == 0D7hexu8);
+    drop wait(@m, 128i64 * 5i64 - 1i64);
+    relay check(t, out, "it isn't over one M-cycle early", raw machine_peek(@m, 0FF02hexu16) == 0FFhexu8
+        && raw machine_peek(@m, 0FF0Fhexu16) == 0E0hexu8);
+    drop wait(@m, 1i64);
+    relay check(t, out, "after eight, FF came in, SC says so, and so does the interrupt",
+        raw machine_peek(@m, 0FF01hexu16) == 0FFhexu8 && raw machine_peek(@m, 0FF02hexu16) == 7Fhexu8
+        && raw machine_peek(@m, 0FF0Fhexu16) == 0E8hexu8);
+    relay check(t, out, "and 5A went out", ((raw serial_take(@m.serial)) ?? 0u8) == 5Ahexu8);
+    relay check(t, out, "once", (raw serial_take(@m.serial)) == NIL);
+    drop put(@m, 0FF02hexu16, 80hexu8);
+    drop wait(@m, 10000i64);
+    relay check(t, out, "on the outside clock nothing moves", raw machine_peek(@m, 0FF02hexu16) == 0FEhexu8);
+    pass NIL;
+};
+
+// --- OAM DMA -----------------------------------------------------------------------------------------------------------
+
+func:dmas = NIL(Tally->:t, NioW->:out) {
+    Machine:m = relay machine(00hexu8, 2i64, 0u8);
+    for (uint16:i in 0u16...160u16) {
+        drop put(@m, 0C000hexu16 + i, (i =>! uint8) ^ 5Ahexu8);
+        drop put(@m, 8000hexu16 + i, (i =>! uint8) ^ 0A5hexu8);
+    }
+    drop put(@m, 0D000hexu16, 12hexu8);
+    drop put(@m, 0FF80hexu16, 34hexu8);
+    drop put(@m, 0FE00hexu16, 56hexu8);
+
+    drop put(@m, 0FF46hexu16, 0C0hexu8);
+    relay check(t, out, "OAM is still open in the M-cycle after the write", raw get(@m, 0FE00hexu16) == 56hexu8);
+    relay check(t, out, "and shut in the next", raw get(@m, 0FE00hexu16) == 0FFhexu8);
+    relay check(t, out, "FEA0 is shut with it", raw get(@m, 0FEA0hexu16) == 0FFhexu8);
+    // The Pan Docs say the CPU can't use this bus. That it sees the DMA's byte
+    // follows from there being one bus; no test here comes from hardware.
+    relay check(t, out, "a read of WRAM gets the byte the DMA is copying", raw get(@m, 0D000hexu16) == (2u8 ^ 5Ahexu8));
+    relay check(t, out, "and so does a read of ROM", raw get(@m, 4000hexu16) == (3u8 ^ 5Ahexu8));
+    relay check(t, out, "VRAM has its own bus", raw get(@m, 8000hexu16) == 0A5hexu8);
+    relay check(t, out, "HRAM and the registers are inside",
+        raw get(@m, 0FF80hexu16) == 34hexu8 && raw get(@m, 0FF46hexu16) == 0C0hexu8);
+    drop put(@m, 0D000hexu16, 0u8);
+    drop put(@m, 0FE00hexu16, 0u8);
+    drop wait(@m, 150i64);
+    relay check(t, out, "it's still going on for its last byte", raw get(@m, 0FE00hexu16) == 0FFhexu8);
+    bool:copied = true;
+    for (uint16:i in 0u16...160u16) {
+        if (raw get(@m, 0FE00hexu16 + i) != ((i =>! uint8) ^ 5Ahexu8)) { copied = false; }
+    }
+    relay check(t, out, "after 160 M-cycles OAM is open and holds the copy", copied);
+    relay check(t, out, "a write to WRAM in the middle of it was lost", raw get(@m, 0D000hexu16) == 12hexu8);
+
+    drop put(@m, 0FF46hexu16, 80hexu8);
+    drop wait(@m, 2i64);
+    relay check(t, out, "copying from VRAM it takes that bus", raw get(@m, 9000hexu16) == (1u8 ^ 0A5hexu8));
+    relay check(t, out, "and leaves the other", raw get(@m, 0D000hexu16) == 12hexu8);
+
+    drop put(@m, 0FF46hexu16, 0C0hexu8);
+    drop wait(@m, 10i64);
+    drop put(@m, 0FF46hexu16, 80hexu8);
+    relay check(t, out, "one that's going on isn't disturbed in the M-cycle after another is asked for",
+        raw get(@m, 0D000hexu16) == (10u8 ^ 5Ahexu8));
+    relay check(t, out, "and then the new one has begun", raw get(@m, 0D000hexu16) == 12hexu8
+        && raw get(@m, 9000hexu16) == (1u8 ^ 0A5hexu8));
+    pass NIL;
+};
+
+// --- how a test ROM's result is read ---------------------------------------------------------------------------------------
+
+func:verdicts = NIL(Tally->:t, NioW->:out) {
+    relay check(t, out, "Blargg's text passes when it ends in Passed", raw blargg_said("01:ok\n\nPassed") == Verdict.Passed);
+    relay check(t, out, "and fails when it ends in Failed", raw blargg_said("Passed\nFailed") == Verdict.Failed);
+    relay check(t, out, "and is still running otherwise",
+        raw blargg_said("Passe") == Verdict.Running && raw blargg_said("") == Verdict.Running
+        && raw blargg_said("Passed 3 of 4") == Verdict.Running);
+
+    Machine:m = relay machine(03hexu8, 2i64, 2u8);
+    relay check(t, out, "RAM with no signature says nothing", (raw blargg_status(@m.cart)) == NIL);
+    m.cart.ram[0i64] = 4u8;
+    m.cart.ram[1i64] = 0DEhexu8;
+    m.cart.ram[2i64] = 0B0hexu8;
+    relay check(t, out, "nor with part of one", (raw blargg_status(@m.cart)) == NIL);
+    m.cart.ram[3i64] = 61hexu8;
+    m.cart.ram[4i64] = 68hexu8;
+    m.cart.ram[5i64] = 69hexu8;
+    relay check(t, out, "with one, the status is at A000", ((raw blargg_status(@m.cart)) ?? 0u8) == 4u8);
+    relay check(t, out, "and the text at A004", string_equals(raw blargg_text(@m.cart), "hi"));
+
+    Cpu:c = raw cpu_after_boot(0u8);
+    relay check(t, out, "a CPU just started is no mooneye result", raw mooneye_says(@c) == Verdict.Running);
+    c.b = 3u8; c.c = 5u8; c.d = 8u8; c.e = 13u8; c.h = 21u8; c.l = 34u8;
+    relay check(t, out, "3 5 8 13 21 34 is a pass", raw mooneye_says(@c) == Verdict.Passed);
+    c.l = 35u8;
+    relay check(t, out, "3 5 8 13 21 35 isn't", raw mooneye_says(@c) == Verdict.Running);
+    c.b = 42hexu8; c.c = 42hexu8; c.d = 42hexu8; c.e = 42hexu8; c.h = 42hexu8; c.l = 42hexu8;
+    relay check(t, out, "42 in all six is a failure", raw mooneye_says(@c) == Verdict.Failed);
+    pass NIL;
+};
+
+func:everything = NIL(Tally->:t, NioW->:out) {
+    relay mbc3(t, out);
+    relay mbc5(t, out);
+    relay no_mapper(t, out);
+    relay loading(t, out);
+    relay clocks(t, out);
+    relay memory(t, out);
+    relay joypads(t, out);
+    relay stopping(t, out);
+    relay serials(t, out);
+    relay dmas(t, out);
+    relay verdicts(t, out);
+    pass relay total(t, out, "the machine's own");
+};
+
+func:main = int32(cstring[]:_~argv) {
+    NioW:out = raw nio_stdout();
+    Tally:t = raw tally();
+    everything(@t, @out) ?! CannotLoad;
+    if (t.failed != 0i64) { exit 1i32; }
+    exit 0i32;
+};
+
+func:failsafe = int32(Error:e) {
+    pick (e) {
+        (CannotPrint)        { exit 10i32; },
+        (CannotLoad)         { exit 11i32; },
+        (cartridge.CartridgeTooShort, cartridge.CartridgeTooLong, cartridge.CartridgeUnknown) { exit 12i32; },
+        (IntOverflow)        { exit 20i32; },
+        (OutOfBounds)        { exit 21i32; },
+        (ShiftRange)         { exit 22i32; },
+        (DivByZero)          { exit 23i32; },
+        (DivOverflow)        { exit 24i32; },
+        (RequiresViolated)   { exit 25i32; },
+        (EnsuresViolated)    { exit 26i32; },
+        (DecreasesViolated)  { exit 27i32; },
+        (LimitViolated)      { exit 34i32; },
+        (InvariantViolated)  { exit 35i32; },
+        (HeapOom)            { exit 28i32; },
+        (HeapBadRequest)     { exit 29i32; },
+        (WildLeak)           { exit 30i32; },
+        (Unreachable)        { exit 31i32; },
+        (StackExhausted)     { exit 32i32; },
+        (MachineFault)       { exit 33i32; },
+        (*)                  { exit 99i32; }
+    }
+    exit 99i32;
+};

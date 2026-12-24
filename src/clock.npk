@@ -1,0 +1,112 @@
+// The MBC3's real-time clock: seconds, minutes, hours and a nine-bit day count,
+// kept by the cartridge's own crystal and battery.
+//
+// Time here is the emulated machine's, so a run is the same every time. A front
+// end that wants a clock which goes on while the emulator is off adds the time
+// it was away when it loads the cartridge's save.
+//
+// THE CLOCK IS BROUGHT UP TO DATE ONLY WHEN IT'S LOOKED AT: when a latch, or a
+// write to one of its registers, needs to know what it says. Nothing else can
+// see it, so it costs nothing in between.
+//
+// From the Pan Docs' MBC3 page and, for what registers do with values no clock
+// shows and with the part of a second gone by, the description that comes with
+// aaaaaa123456789's rtc3test.
+
+mod:clock;
+
+pub fixed int64:SECOND = 1048576i64;    // M-cycles
+
+pub struct:Clock = {
+    // running
+    uint8:seconds;
+    uint8:minutes;
+    uint8:hours;
+    uint16:days;                // nine bits
+    bool:halted;
+    bool:carry;                 // the day count has gone past 511
+    int64:part;                 // M-cycles into this second
+    int64:seen;                 // the time it was last brought up to date
+
+    // what the program reads: the five registers as they were latched
+    uint8[5]:latched;
+    bool:armed;                 // 00 was the last value written to the latch
+};
+
+pub func:clock_new = Clock() never fails {
+    pass Clock{
+        seconds: 0u8, minutes: 0u8, hours: 0u8, days: 0u16, halted: false, carry: false,
+        part: 0i64, seen: 0i64, latched: [], armed: false
+    };
+};
+
+// One second on. The registers are five or six bits wide and only 60, or 24,
+// carries into the next. A larger value, which only a write can put there,
+// counts on to the register's end and starts again from 0 with no carry.
+func:next_second = NIL(Clock->:c) never fails {
+    c.seconds = (c.seconds +% 1u8) & 3Fhexu8;
+    if (c.seconds != 60u8) { pass NIL; }
+    c.seconds = 0u8;
+    c.minutes = (c.minutes +% 1u8) & 3Fhexu8;
+    if (c.minutes != 60u8) { pass NIL; }
+    c.minutes = 0u8;
+    c.hours = (c.hours +% 1u8) & 1Fhexu8;
+    if (c.hours != 24u8) { pass NIL; }
+    c.hours = 0u8;
+    c.days = (c.days +% 1u16) & 1FFhexu16;
+    if (c.days == 0u16) { c.carry = true; }
+    pass NIL;
+};
+
+func:catch_up = NIL(Clock->:c, int64:now) never fails {
+    if (!c.halted) {
+        int64:part = c.part +% (now -% c.seen);
+        while (part >= SECOND) decreases part {
+            drop next_second(c);
+            part = part - SECOND;
+        }
+        c.part = part;
+    }
+    c.seen = now;
+    pass NIL;
+};
+
+// 6000-7FFF: writing 00 and then 01 copies the running clock to where it's read.
+pub func:clock_latch = NIL(Clock->:c, uint8:v, int64:now) never fails {
+    if (c.armed && v == 1u8) {
+        drop catch_up(c, now);
+        c.latched[0i64] = c.seconds;
+        c.latched[1i64] = c.minutes;
+        c.latched[2i64] = c.hours;
+        c.latched[3i64] = c.days =>! uint8;
+        c.latched[4i64] = ((c.days >> 8u16) =>! uint8)
+            | (is (c.halted) : 40hexu8 : 0u8) | (is (c.carry) : 80hexu8 : 0u8);
+    }
+    c.armed = v == 0u8;
+    pass NIL;
+};
+
+// `which` is the number that selects the register, 08 to 0C.
+pub func:clock_read = uint8(Clock->:c, uint8:which) never fails {
+    if (which < 8u8 || which > 0Chexu8) { pass 0FFhexu8; }
+    pass c.latched[(which & 7u8) => int64];
+};
+
+// A write goes to the running clock and shows at the next latch. Writing the
+// seconds also starts the second over.
+pub func:clock_write = NIL(Clock->:c, uint8:which, uint8:v, int64:now) never fails {
+    drop catch_up(c, now);
+    pick (which) {
+        (08hex) { c.seconds = v & 3Fhexu8; c.part = 0i64; },
+        (09hex) { c.minutes = v & 3Fhexu8; },
+        (0Ahex) { c.hours = v & 1Fhexu8; },
+        (0Bhex) { c.days = (c.days & 100hexu16) | (v => uint16); },
+        (0Chex) {
+            c.days = (c.days & 0FFhexu16) | (((v & 1u8) => uint16) << 8u16);
+            c.halted = (v & 40hexu8) != 0u8;
+            c.carry = (v & 80hexu8) != 0u8;
+        },
+        (*) { }
+    }
+    pass NIL;
+};

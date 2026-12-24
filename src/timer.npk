@@ -1,0 +1,96 @@
+// The timer: one 16-bit counter that never stops, and TIMA, which counts the
+// falling edges of one of its bits.
+//
+// The counter goes up once a T-cycle, and DIV is its top byte. TIMA has no
+// clock of its own: TAC picks a bit of the counter, ANDs it with the enable
+// bit, and TIMA goes up when that signal falls. So anything that makes it fall
+// counts, whether time does it, or a write to DIV that clears the counter, or a
+// write to TAC that picks another bit or turns the timer off.
+//
+// When TIMA overflows it reads 00 for an M-cycle. Then TMA is copied in and the
+// interrupt is requested.
+//
+// From the Pan Docs' "Timer and Divider Registers" and "Timer obscure behaviour".
+
+mod:timer;
+
+pub struct:Timer = {
+    uint16:counter;     // T-cycles since DIV was reset
+    uint8:tima;
+    uint8:tma;
+    uint8:tac;          // bits 0 to 2
+    bool:overflowed;    // TIMA overflowed in the last M-cycle: load TMA in this one
+    bool:loading;       // and this is the M-cycle that loads it
+};
+
+// The counter's value when the DMG's boot ROM hands over, at PC = 0100. DIV
+// reads AB, as the Pan Docs list it; how far it is into that step is what
+// mooneye's boot_div measures.
+pub fixed uint16:COUNTER_AFTER_BOOT = 0ABC8hexu16;
+
+pub func:timer_after_boot = Timer() never fails {
+    pass Timer{ counter: COUNTER_AFTER_BOOT, tima: 0u8, tma: 0u8, tac: 0u8, overflowed: false, loading: false };
+};
+
+// The bit of the counter that TAC picks: a fall every 1024, 16, 64 or 256 T-cycles.
+func:selected = uint16(uint8:tac) pure never fails {
+    pick (tac & 7u8) {
+        (4u8) { pass 0200hexu16; },
+        (5u8) { pass 0008hexu16; },
+        (6u8) { pass 0020hexu16; },
+        (7u8) { pass 0080hexu16; },
+        (*)   { pass 0u16; }                // off
+    }
+};
+
+func:count = NIL(Timer->:t) never fails {
+    t.tima = t.tima +% 1u8;
+    if (t.tima == 0u8) { t.overflowed = true; }
+    pass NIL;
+};
+
+// One M-cycle. True when the timer's interrupt is requested.
+pub func:timer_tick = bool(Timer->:t) never fails {
+    t.loading = t.overflowed;
+    if (t.overflowed) {
+        t.overflowed = false;
+        t.tima = t.tma;
+    }
+    uint16:before = t.counter;
+    t.counter = before +% 4u16;
+    if ((before & ~t.counter & raw selected(t.tac)) != 0u16) { drop count(t); }
+    pass t.loading;
+};
+
+pub func:div_read = uint8(Timer->:t) never fails { pass (t.counter >> 8u16) =>! uint8; };
+
+// Any write to DIV clears the whole counter.
+pub func:div_reset = NIL(Timer->:t) never fails {
+    if ((t.counter & raw selected(t.tac)) != 0u16) { drop count(t); }
+    t.counter = 0u16;
+    pass NIL;
+};
+
+// A write in the M-cycle after the overflow stops the load and the interrupt. A
+// write in the M-cycle of the load itself is lost.
+pub func:tima_write = NIL(Timer->:t, uint8:v) never fails {
+    if (!t.loading) {
+        t.tima = v;
+        t.overflowed = false;
+    }
+    pass NIL;
+};
+
+// In the M-cycle of the load, TIMA gets what's written to TMA.
+pub func:tma_write = NIL(Timer->:t, uint8:v) never fails {
+    t.tma = v;
+    if (t.loading) { t.tima = v; }
+    pass NIL;
+};
+
+pub func:tac_write = NIL(Timer->:t, uint8:v) never fails {
+    bool:was = (t.counter & raw selected(t.tac)) != 0u16;
+    t.tac = v & 7u8;
+    if (was && (t.counter & raw selected(t.tac)) == 0u16) { drop count(t); }
+    pass NIL;
+};

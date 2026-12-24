@@ -44,8 +44,7 @@ src/cpu.npk :: drop push8(c, bus, raw high(v)); ==> drop bus.idle(); drop push8(
 # --- EI, HALT, STOP and interrupts
 src/cpu.npk :: if (enabling && c.ei_delay) { ==> if (c.ei_delay) {
 src/cpu.npk ::     c.ei_delay = false; ==>     
-src/cpu.npk :: if (!c.ime && raw bus.pending() != 0u8) { c.halt_bug = true; } ==> if (raw bus.pending() != 0u8) { c.halt_bug = true; }
-src/cpu.npk :: if (!c.ime && raw bus.pending() != 0u8) { c.halt_bug = true; } ==> if (false) { }
+src/cpu.npk :: if (raw bus.pending() != 0u8) { c.halt_bug = true; } ==> if (false) { }
 src/cpu.npk :: if (c.halt_bug) { c.pc = c.pc -% 1u16; c.halt_bug = false; } ==> c.halt_bug = false;
 src/cpu.npk :: for (uint8:line in 0u8..4u8) ==> for (uint8:line in 0u8...4u8)
 src/cpu.npk :: c.pc = 0000hexu16; ==> 

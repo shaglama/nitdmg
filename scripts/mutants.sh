@@ -1,22 +1,28 @@
 #!/bin/sh
-# Test the tests: break the CPU in each of the ways tests/cpu/mutants.txt lists,
-# one at a time, and see that a gate fails. A mutant that passes them all is a
-# hole in the tests. Run scripts/test.sh first; it fetches what this needs.
+# Test the tests: break the emulator in each of the ways a list names, one at a
+# time, and see that a gate fails. A mutant that passes them all is a hole in the
+# tests. Run scripts/test.sh first; it fetches what this needs.
+#
+#   scripts/mutants.sh [cpu|machine [WORD]]
+#
+# tests/cpu/mutants.txt goes against the CPU's gates, tests/machine/mutants.txt
+# against the machine's own tests and the test ROMs. Both, unless one is named.
+# With a WORD, only the lines that have it.
 set -eu
 . "$(dirname "$0")/common.sh"
 
-list=tests/cpu/mutants.txt
-vendor=$PWD/tests/vendor/sm83/v1
 work=build/mutants
 
-# One mutant, run by xargs below: scripts/mutants.sh --one LINE_NUMBER
+# One mutant, run by xargs below: scripts/mutants.sh --one LIST LINE_NUMBER
 if [ "${1:-}" = --one ]; then
-    dir=$work/$2
+    list=tests/$2/mutants.txt
+    dir=$work/$2-$3
     mkdir -p "$dir/tests"
-    cp -R src scripts "$dir/"
-    cp -R tests/cpu "$dir/tests/"
+    cp -R src run scripts "$dir/"
+    cp -R tests/cpu tests/machine tests/roms tests/tally.npk "$dir/tests/"
+    ln -s "$PWD/tests/vendor" "$dir/tests/vendor"
     ln -s "$(cd .nitpick && pwd)" "$dir/.nitpick"
-    line=$(sed -n "$2p" "$list")
+    line=$(sed -n "$3p" "$list")
     file=${line%% :: *}
     LINE=$line awk '
         BEGIN {
@@ -31,26 +37,37 @@ if [ "${1:-}" = --one ]; then
               rest = substr(rest, at + length(old)); found++ }
           print done rest }
         END { exit !(cut && found == 1) }' "$file" > "$dir/$file" ||
-        { say "BAD LINE $2: $line"; exit 0; }
-    if ! "$dir/scripts/build.sh" tests/cpu/sst.npk > "$dir/log" 2>&1 ||
-       ! "$dir/scripts/build.sh" tests/cpu/control.npk >> "$dir/log" 2>&1; then
-        say "DOESN'T BUILD $2: $line"
-        exit 0
-    fi
+        { say "BAD LINE: $line"; exit 0; }
     by=
-    "$dir/build/sst" "$vendor" > "$dir/sst.txt" 2>&1 || by="the test set"
-    "$dir/build/control" > "$dir/control.txt" 2>&1 || by="${by:+$by and }the control tests"
-    if [ -n "$by" ]; then say "caught by $by: $line"; else say "MISSED $2: $line"; fi
-    rm -rf "$dir"
+    # try PROGRAM NAME COMMAND...: the gates go from quick to slow, and what one has
+    # caught isn't tried on the next.
+    try() {
+        [ -z "$by" ] || return 0
+        "$dir/scripts/build.sh" "$1.npk" >> "$dir/log" 2>&1 ||
+            { say "DOESN'T BUILD $line"; exit 0; }
+        name=$2; shift 2
+        timeout 120 "$@" > "$dir/out.txt" 2>&1 || by=$name
+    }
+    if [ "$2" = cpu ]; then
+        try tests/cpu/control "the CPU's own tests" "$dir/build/control"
+        try tests/cpu/sst "the test set" "$dir/build/sst" tests/vendor/sm83/v1
+    else
+        try tests/machine/parts "the machine's own tests" "$dir/build/parts"
+        try run/nitdmg "the test ROMs" "$dir/scripts/roms.sh"
+        try tests/cpu/control "the CPU's own tests" "$dir/build/control"
+    fi
+    if [ -n "$by" ]; then say "caught by $by: $line"; else say "MISSED: $line"; fi
+    rm -rf "${dir:?}/build" "${dir:?}/src"
     exit 0
 fi
 
-[ -d "$vendor" ] || die "run scripts/test.sh first"
+[ -d tests/vendor/sm83/v1 ] && [ -d tests/vendor/mooneye ] || die "run scripts/test.sh first"
 rm -rf build/mutants
 mkdir -p "$work"
-grep -n ' :: ' "$list" | cut -d: -f1 | sort -n |
-    grep -v "^$(grep -n '^#   FILE' "$list" | cut -d: -f1)\$" > "$work/lines"
-xargs -P "$(nproc)" -n 1 scripts/mutants.sh --one < "$work/lines" | tee "$work/results.txt"
+for list in ${1:-cpu machine}; do
+    grep -n ' :: ' "tests/$list/mutants.txt" | grep -v '^[0-9]*:#' | grep -F -e "${2:-}" | cut -d: -f1 | sed "s/^/$list /"
+done > "$work/lines"
+xargs -P "$(nproc)" -n 2 scripts/mutants.sh --one < "$work/lines" | tee "$work/results.txt"
 all=$(wc -l < "$work/lines")
 caught=$(grep -c '^caught' "$work/results.txt" || true)
 say "$caught of $all mutants caught"

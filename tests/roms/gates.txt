@@ -1,0 +1,136 @@
+# The test ROMs and what is expected of each. scripts/roms.sh runs them all.
+#
+#   SET  ROM  SECONDS  EXPECTED
+#
+# SECONDS are the Game Boy's. EXPECTED is `pass`, or `part4` or `part6` for a ROM
+# that can't pass before that part of the plan: it's run too, and if it passes
+# all the same the gate fails, so that this list stays true. `fail` is for ROMs
+# made for another model: they show that a failure is seen as one.
+#
+# From mooneye, `acceptance` holds the ROMs its source says a DMG with an A, B or
+# C chip passes: 66 of its 75. The other nine are for a first-revision DMG, a
+# Pocket or a Super Game Boy. `emulator-only` is its cartridge tests, all 28.
+
+# --- Blargg's. halt_bug shows its result on the screen alone, and waits for LY to do it.
+blargg cpu_instrs/cpu_instrs.gb 60 pass
+blargg instr_timing/instr_timing.gb 5 pass
+blargg mem_timing/mem_timing.gb 5 pass
+blargg mem_timing-2/mem_timing.gb 6 pass
+blargg halt_bug.gb 5 part4
+
+# --- the timer and DIV
+mooneye acceptance/boot_div-dmgABCmgb.gb 10 pass
+mooneye acceptance/div_timing.gb 10 pass
+mooneye acceptance/timer/div_write.gb 10 pass
+mooneye acceptance/timer/rapid_toggle.gb 10 pass
+mooneye acceptance/timer/tim00.gb 10 pass
+mooneye acceptance/timer/tim00_div_trigger.gb 10 pass
+mooneye acceptance/timer/tim01.gb 10 pass
+mooneye acceptance/timer/tim01_div_trigger.gb 10 pass
+mooneye acceptance/timer/tim10.gb 10 pass
+mooneye acceptance/timer/tim10_div_trigger.gb 10 pass
+mooneye acceptance/timer/tim11.gb 10 pass
+mooneye acceptance/timer/tim11_div_trigger.gb 10 pass
+mooneye acceptance/timer/tima_reload.gb 10 pass
+mooneye acceptance/timer/tima_write_reloading.gb 10 pass
+mooneye acceptance/timer/tma_write_reloading.gb 10 pass
+
+# --- interrupts, EI, DI and HALT. Those for part 4 count on VBlank
+mooneye acceptance/di_timing-GS.gb 5 part4
+mooneye acceptance/ei_sequence.gb 10 pass
+mooneye acceptance/ei_timing.gb 10 pass
+mooneye acceptance/halt_ime0_ei.gb 5 part4
+mooneye acceptance/halt_ime0_nointr_timing.gb 5 part4
+mooneye acceptance/halt_ime1_timing.gb 10 pass
+mooneye acceptance/halt_ime1_timing2-GS.gb 5 part4
+mooneye acceptance/if_ie_registers.gb 10 pass
+mooneye acceptance/interrupts/ie_push.gb 10 pass
+mooneye acceptance/intr_timing.gb 10 pass
+mooneye acceptance/rapid_di_ei.gb 10 pass
+mooneye acceptance/reti_intr_timing.gb 10 pass
+
+# --- OAM DMA. Those for part 4 start on a VBlank
+mooneye acceptance/bits/mem_oam.gb 10 pass
+mooneye acceptance/oam_dma/basic.gb 10 pass
+mooneye acceptance/oam_dma/reg_read.gb 10 pass
+mooneye acceptance/oam_dma/sources-GS.gb 10 pass
+mooneye acceptance/oam_dma_restart.gb 5 part4
+mooneye acceptance/oam_dma_start.gb 5 part4
+mooneye acceptance/oam_dma_timing.gb 5 part4
+
+# --- instructions, M-cycle by M-cycle. They catch OAM DMA at work, which starts on a VBlank
+mooneye acceptance/add_sp_e_timing.gb 5 part4
+mooneye acceptance/call_cc_timing.gb 5 part4
+mooneye acceptance/call_cc_timing2.gb 5 part4
+mooneye acceptance/call_timing.gb 5 part4
+mooneye acceptance/call_timing2.gb 5 part4
+mooneye acceptance/jp_cc_timing.gb 5 part4
+mooneye acceptance/jp_timing.gb 5 part4
+mooneye acceptance/ld_hl_sp_e_timing.gb 5 part4
+mooneye acceptance/pop_timing.gb 10 pass
+mooneye acceptance/push_timing.gb 5 part4
+mooneye acceptance/ret_cc_timing.gb 5 part4
+mooneye acceptance/ret_timing.gb 5 part4
+mooneye acceptance/reti_timing.gb 5 part4
+mooneye acceptance/rst_timing.gb 5 part4
+
+# --- the rest. boot_hwio reads the sound's registers, and LY
+mooneye acceptance/bits/reg_f.gb 10 pass
+mooneye acceptance/bits/unused_hwio-GS.gb 10 pass
+mooneye acceptance/boot_hwio-dmgABCmgb.gb 5 part6
+mooneye acceptance/boot_regs-dmgABC.gb 10 pass
+mooneye acceptance/instr/daa.gb 10 pass
+mooneye acceptance/serial/boot_sclk_align-dmgABCmgb.gb 10 pass
+
+# --- the PPU
+mooneye acceptance/ppu/hblank_ly_scx_timing-GS.gb 5 part4
+mooneye acceptance/ppu/intr_1_2_timing-GS.gb 5 part4
+mooneye acceptance/ppu/intr_2_0_timing.gb 5 part4
+mooneye acceptance/ppu/intr_2_mode0_timing.gb 5 part4
+mooneye acceptance/ppu/intr_2_mode0_timing_sprites.gb 5 part4
+mooneye acceptance/ppu/intr_2_mode3_timing.gb 5 part4
+mooneye acceptance/ppu/intr_2_oam_ok_timing.gb 5 part4
+mooneye acceptance/ppu/lcdon_timing-GS.gb 5 part4
+mooneye acceptance/ppu/lcdon_write_timing-GS.gb 5 part4
+mooneye acceptance/ppu/stat_irq_blocking.gb 5 part4
+mooneye acceptance/ppu/stat_lyc_onoff.gb 5 part4
+mooneye acceptance/ppu/vblank_stat_intr-GS.gb 5 part4
+
+# --- cartridges
+mooneye emulator-only/mbc1/bits_bank1.gb 10 pass
+mooneye emulator-only/mbc1/bits_bank2.gb 10 pass
+mooneye emulator-only/mbc1/bits_mode.gb 10 pass
+mooneye emulator-only/mbc1/bits_ramg.gb 10 pass
+mooneye emulator-only/mbc1/multicart_rom_8Mb.gb 10 pass
+mooneye emulator-only/mbc1/ram_256kb.gb 10 pass
+mooneye emulator-only/mbc1/ram_64kb.gb 10 pass
+mooneye emulator-only/mbc1/rom_16Mb.gb 10 pass
+mooneye emulator-only/mbc1/rom_1Mb.gb 10 pass
+mooneye emulator-only/mbc1/rom_2Mb.gb 10 pass
+mooneye emulator-only/mbc1/rom_4Mb.gb 10 pass
+mooneye emulator-only/mbc1/rom_512kb.gb 10 pass
+mooneye emulator-only/mbc1/rom_8Mb.gb 10 pass
+mooneye emulator-only/mbc2/bits_ramg.gb 10 pass
+mooneye emulator-only/mbc2/bits_romb.gb 10 pass
+mooneye emulator-only/mbc2/bits_unused.gb 10 pass
+mooneye emulator-only/mbc2/ram.gb 10 pass
+mooneye emulator-only/mbc2/rom_1Mb.gb 10 pass
+mooneye emulator-only/mbc2/rom_2Mb.gb 10 pass
+mooneye emulator-only/mbc2/rom_512kb.gb 10 pass
+mooneye emulator-only/mbc5/rom_16Mb.gb 10 pass
+mooneye emulator-only/mbc5/rom_1Mb.gb 10 pass
+mooneye emulator-only/mbc5/rom_2Mb.gb 10 pass
+mooneye emulator-only/mbc5/rom_32Mb.gb 10 pass
+mooneye emulator-only/mbc5/rom_4Mb.gb 10 pass
+mooneye emulator-only/mbc5/rom_512kb.gb 10 pass
+mooneye emulator-only/mbc5/rom_64Mb.gb 10 pass
+mooneye emulator-only/mbc5/rom_8Mb.gb 10 pass
+
+# --- for other models. boot_hwio's two fail too, but say nothing yet: see above
+mooneye acceptance/boot_div-S.gb 5 fail
+mooneye acceptance/boot_div-dmg0.gb 5 fail
+mooneye acceptance/boot_div2-S.gb 5 fail
+mooneye acceptance/boot_regs-dmg0.gb 5 fail
+mooneye acceptance/boot_regs-mgb.gb 5 fail
+mooneye acceptance/boot_regs-sgb.gb 5 fail
+mooneye acceptance/boot_regs-sgb2.gb 5 fail

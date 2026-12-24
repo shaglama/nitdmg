@@ -2,12 +2,19 @@
 //
 // `cpu_step` runs one instruction, or takes one interrupt, or lets one M-cycle
 // pass while the CPU sleeps. Time is the bus's business (see bus.npk): an
-// instruction takes as long as the calls it makes on the bus.
+// instruction takes as long as the calls it makes on the bus. A step passes at
+// least one M-cycle, but for the one after waking from HALT, whose fetch was in
+// the M-cycle before.
 //
 // ORDER WITHIN AN INSTRUCTION. The opcode is read first and the work follows,
 // so an instruction's first M-cycle is its own fetch. The hardware overlaps the
 // two, fetching the next opcode while it finishes the last instruction. Seen
 // from the bus the accesses are the same, in the same M-cycles.
+//
+// One thing about the overlap can be seen. The CPU looks at the interrupt lines
+// in the M-cycle of the fetch, after reading the opcode. If it takes an
+// interrupt, that opcode is thrown away, and the read was the first of the
+// interrupt's five M-cycles.
 //
 // Written from the Pan Docs (CPU registers and flags, the instruction set,
 // interrupts, `halt`, and the STOP chart).
@@ -39,7 +46,9 @@ pub struct:Cpu = {
     bool:ei_delay;      // EI was the last instruction: IME goes on after the next
     Mode:mode;
     bool:halt_bug;      // the next fetch leaves PC where it is
+    bool:woken;         // HALT just ended: the next opcode has been read already
     bool:stop_skips;    // waking from STOP skips its second byte
+    bool:interrupted;   // the last step took an interrupt instead of an instruction
 };
 
 // The registers as the DMG's boot ROM leaves them. H and C depend on the
@@ -50,7 +59,8 @@ pub func:cpu_after_boot = Cpu(uint8:header_checksum) never fails {
         a: 01hexu8, f: Flags{ z: true, n: false, h: hc, c: hc },
         b: 00hexu8, c: 13hexu8, d: 00hexu8, e: 0D8hexu8, h: 01hexu8, l: 4Dhexu8,
         sp: 0FFFEhexu16, pc: 0100hexu16,
-        ime: false, ei_delay: false, mode: Mode.Running, halt_bug: false, stop_skips: false
+        ime: false, ei_delay: false, mode: Mode.Running, halt_bug: false, woken: false,
+        stop_skips: false, interrupted: false
     };
 };
 
@@ -252,9 +262,10 @@ func:execute_cb<B: Bus> = NIL(Cpu->:c, B->:bus, uint8:op) never fails {
 };
 
 // HALT. With an interrupt already pending and IME off, the CPU doesn't sleep,
-// and the next fetch fails to move PC: the HALT bug.
+// and the next fetch fails to move PC: the HALT bug. There's no need to look at
+// IME: had it been on, the interrupt would have been taken in place of the HALT.
 func:halt<B: Bus> = NIL(Cpu->:c, B->:bus) never fails {
-    if (!c.ime && raw bus.pending() != 0u8) { c.halt_bug = true; }
+    if (raw bus.pending() != 0u8) { c.halt_bug = true; }
     else { c.mode = Mode.Halted; }
     pass NIL;
 };
@@ -416,8 +427,8 @@ func:execute<B: Bus> = NIL(Cpu->:c, B->:bus, uint8:op) never fails {
 
 // --- interrupts --------------------------------------------------------------------------------
 
-// Take the highest-priority pending interrupt: five M-cycles, two idle, two to
-// push PC, one to jump.
+// Take the highest-priority pending interrupt. It's five M-cycles: the fetch that
+// was thrown away, which has passed, an idle one, two to push PC, one to jump.
 //
 // The line is chosen between the two pushes. If the first push lands on IE and
 // takes the last pending interrupt away, there is no line left and the CPU
@@ -428,7 +439,6 @@ func:interrupt<B: Bus> = NIL(Cpu->:c, B->:bus) never fails {
     if (c.halt_bug) { c.pc = c.pc -% 1u16; c.halt_bug = false; }
     c.ime = false;
     c.ei_delay = false;
-    drop bus.idle();
     drop bus.idle();
     drop push8(c, bus, raw high(c.pc));
     uint8:lines = raw bus.pending();
@@ -450,9 +460,13 @@ func:interrupt<B: Bus> = NIL(Cpu->:c, B->:bus) never fails {
 pub func:cpu_step<B: Bus> = NIL(Cpu->:c, B->:bus) never fails {
     pick (c.mode) {
         (Mode.Running) { },
+        // Asleep in HALT, the CPU has the next opcode's address out all along. The
+        // M-cycle in which an interrupt arrives is that opcode's fetch, so waking
+        // costs nothing: it goes on as it would after a row of NOPs.
         (Mode.Halted) {
-            if (raw bus.pending() == 0u8) { drop bus.idle(); pass NIL; }
-            c.mode = Mode.Running;
+            drop bus.idle();
+            if (raw bus.pending() != 0u8) { c.mode = Mode.Running; c.woken = true; }
+            pass NIL;
         },
         (Mode.Stopped) {
             if (!(raw bus.button_low())) { drop bus.idle(); pass NIL; }
@@ -462,7 +476,12 @@ pub func:cpu_step<B: Bus> = NIL(Cpu->:c, B->:bus) never fails {
         (Mode.Locked) { drop bus.idle(); pass NIL; }
     }
 
-    if (c.ime && raw bus.pending() != 0u8) {
+    uint8:op = 0u8;
+    if (c.woken) { op = raw bus.glance(c.pc); c.woken = false; }
+    else { op = raw bus.read(c.pc); }
+
+    c.interrupted = c.ime && raw bus.pending() != 0u8;
+    if (c.interrupted) {
         drop interrupt(c, bus);
         pass NIL;
     }
@@ -470,7 +489,6 @@ pub func:cpu_step<B: Bus> = NIL(Cpu->:c, B->:bus) never fails {
     // If EI came just before, IME goes on after this instruction, unless this
     // one is DI, which takes the delay away. A second EI doesn't start it over.
     bool:enabling = c.ei_delay;
-    uint8:op = raw bus.read(c.pc);
     if (c.halt_bug) { c.halt_bug = false; } else { c.pc = c.pc +% 1u16; }
     drop execute(c, bus, op);
     if (enabling && c.ei_delay) { c.ime = true; c.ei_delay = false; }

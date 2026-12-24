@@ -1,0 +1,58 @@
+// The serial port, with nothing plugged in.
+//
+// The internal clock, 8192 Hz, is a bit of the timer's counter, so a transfer
+// keeps step with DIV and not with the write that started it. Eight falls of it
+// move a byte. An unconnected cable reads 1, so FF comes in. On the external
+// clock nothing ever comes, and the transfer waits for good.
+//
+// What goes out is kept until somebody takes it: that's how the test ROMs, and
+// anything else that prints to the link port, are read.
+//
+// From the Pan Docs' "Serial Data Transfer (Link Cable)".
+
+mod:serial;
+
+pub struct:Serial = {
+    uint8:data;         // SB: it shifts out at the top as bits come in below
+    bool:busy;          // SC's bit 7
+    bool:internal;      // SC's bit 0
+    uint8:left;         // bits still to move
+    uint8:sending;      // the byte that is going out, whole
+    uint8?:sent;        // the last one that went, until it's taken
+};
+
+pub func:serial_new = Serial() never fails {
+    pass Serial{ data: 0u8, busy: false, internal: false, left: 0u8, sending: 0u8, sent: NIL };
+};
+
+fixed uint16:CLOCK_BIT = 0100hexu16;    // of the timer's counter: a fall every 512 T-cycles
+
+// One M-cycle, given the timer's counter before and after it. True when a byte
+// has gone and the interrupt is requested.
+pub func:serial_tick = bool(Serial->:s, uint16:before, uint16:after) never fails {
+    if (!s.busy || !s.internal || (before & ~after & CLOCK_BIT) == 0u16) { pass false; }
+    s.data = (s.data << 1u8) | 1u8;
+    s.left = s.left -% 1u8;
+    if (s.left != 0u8) { pass false; }
+    s.busy = false;
+    s.sent = s.sending;
+    pass true;
+};
+
+pub func:sc_read = uint8(Serial->:s) never fails {
+    pass 7Ehexu8 | (is (s.busy) : 80hexu8 : 0u8) | (is (s.internal) : 1u8 : 0u8);
+};
+
+pub func:sc_write = NIL(Serial->:s, uint8:v) never fails {
+    s.busy = (v & 80hexu8) != 0u8;
+    s.internal = (v & 1u8) != 0u8;
+    if (s.busy) { s.left = 8u8; s.sending = s.data; }
+    pass NIL;
+};
+
+// The byte that has gone out since the last call, if one has.
+pub func:serial_take = uint8?(Serial->:s) never fails {
+    uint8?:byte = s.sent;
+    s.sent = NIL;
+    pass byte;
+};

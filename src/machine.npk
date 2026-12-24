@@ -1,0 +1,251 @@
+// The Game Boy around the CPU: the memory map, and everything that moves when
+// an M-cycle passes.
+//
+// EVERY ACCESS IS `tick`, THEN THE ACCESS. `tick` moves the whole machine on by
+// one M-cycle, and the CPU's read or write is the last thing in that M-cycle,
+// so it sees what the timer, the DMA and the rest did in it.
+//
+// Not here yet: the PPU and the sound. Their registers read FF and ignore
+// writes, as an address with nothing behind it does, LY among them. VRAM and
+// OAM are plain memory until the PPU comes to share them.
+//
+// Written from the Pan Docs (the memory map, OAM DMA, the power-up sequence)
+// and Gekkio's "Game Boy: Complete Technical Reference" (OAM DMA).
+
+mod:machine;
+
+use "./bus.npk".{Bus};
+use "./cartridge.npk".*;
+use "./timer.npk".*;
+use "./serial.npk".*;
+use "./joypad.npk".*;
+
+// Interrupts, as bits of IF and IE.
+pub fixed uint8:INT_VBLANK = 01hexu8;
+pub fixed uint8:INT_STAT   = 02hexu8;
+pub fixed uint8:INT_TIMER  = 04hexu8;
+pub fixed uint8:INT_SERIAL = 08hexu8;
+pub fixed uint8:INT_JOYPAD = 10hexu8;
+
+// OAM DMA. A write to FF46 is only a request: the next M-cycle passes as if
+// nothing had happened, a transfer already going on included, and the first
+// byte is copied in the one after.
+pub fixed int64:OAM_SIZE = 160i64;
+
+struct:Dma = {
+    uint8:source;       // FF46, as it was last written
+    uint8:wait;         // M-cycles until the requested transfer starts, 0 for none
+    int64:next;         // the next byte to copy, OAM_SIZE when there's nothing to do
+    uint8:page;         // where the one going on copies from
+    bool:busy;          // a byte was copied in this M-cycle,
+    uint8:byte;         // and this was it
+};
+
+pub struct:Machine = {
+    Cartridge:cart;
+    buffer:vram;                // 8 KiB
+    buffer:wram;                // 8 KiB
+    uint8[160]:oam;
+    uint8[128]:hram;            // FF80-FFFE; the last byte isn't used
+    Timer:timer;
+    Serial:serial;
+    Joypad:joypad;
+    Dma:dma;
+    uint8:requested;            // IF, bits 0 to 4
+    uint8:enabled;              // IE, all eight bits
+    bool:stopped;               // STOP mode: the clock stands still
+    int64:cycles;               // M-cycles since power-on, those of STOP mode too
+};
+
+// The machine as the DMG's boot ROM leaves it, less the PPU and the sound. RAM
+// holds noise on a real one; here it's zero, so that every run is the same.
+pub func:machine_after_boot = Machine(move Cartridge:cart) never fails {
+    pass Machine{
+        cart: move(cart), vram: buffer_new(8192i64), wram: buffer_new(8192i64), oam: [], hram: [],
+        timer: raw timer_after_boot(), serial: raw serial_new(), joypad: raw joypad_after_boot(),
+        dma: Dma{ source: 0FFhexu8, wait: 0u8, next: OAM_SIZE, page: 0u8, busy: false, byte: 0u8 },
+        requested: INT_VBLANK, enabled: 0u8, stopped: false, cycles: 0i64
+    };
+};
+
+func:request = NIL(Machine->:m, uint8:lines) never fails {
+    m.requested = m.requested | lines;
+    pass NIL;
+};
+
+// Hold down these buttons and no others: a sum of the joypad's RIGHT to START.
+pub func:machine_hold = NIL(Machine->:m, uint8:held) never fails {
+    if (raw joypad_hold(@m.joypad, held)) { drop request(m, INT_JOYPAD); }
+    pass NIL;
+};
+
+// --- one M-cycle ----------------------------------------------------------------------------
+
+func:tick = NIL(Machine->:m) never fails {
+    m.cycles = m.cycles +% 1i64;
+    // STOP mode ends when a joypad line goes low.
+    if (m.stopped) {
+        if (raw joypad_lines(@m.joypad) == 0Fhexu8) { pass NIL; }
+        m.stopped = false;
+    }
+    uint16:before = m.timer.counter;
+    if (raw timer_tick(@m.timer)) { drop request(m, INT_TIMER); }
+    if (raw serial_tick(@m.serial, before, m.timer.counter)) { drop request(m, INT_SERIAL); }
+    drop dma_tick(m);
+    // The PPU's four dots go here.
+    pass NIL;
+};
+
+func:dma_tick = NIL(Machine->:m) never fails {
+    if (m.dma.wait != 0u8) {
+        m.dma.wait = m.dma.wait -% 1u8;
+        if (m.dma.wait == 0u8) { m.dma.next = 0i64; m.dma.page = m.dma.source; }
+    }
+    int64:n = m.dma.next;
+    m.dma.busy = false;
+    if (n >= 0i64 && n < OAM_SIZE) {
+        // It knows two buses, VRAM's and the one outside, so what the CPU has at
+        // FE00-FFFF isn't there: WRAM answers, as it does all through E000-FFFF.
+        uint16:from = ((m.dma.page => uint16) << 8u16) | (n =>! uint16);
+        uint8:byte = raw on_a_bus(m, from);
+        m.dma.busy = true;
+        m.dma.byte = byte;
+        m.oam[n] = byte;
+        m.dma.next = n + 1i64;
+    }
+    pass NIL;
+};
+
+// --- the memory map ----------------------------------------------------------------------------
+
+// What answers outside the CPU: the cartridge, VRAM and WRAM.
+func:on_a_bus = uint8(Machine->:m, uint16:addr) never fails {
+    pick (addr >> 13u16) {
+        (0u16, 1u16, 2u16, 3u16) { pass raw rom_read(@m.cart, addr); },
+        (4u16) { pass m.vram[(addr & 1FFFhexu16) => int64]; },
+        (5u16) { pass raw ram_read(@m.cart, addr); },
+        (*)    { pass m.wram[(addr & 1FFFhexu16) => int64]; }
+    }
+};
+
+func:registers_read = uint8(Machine->:m, uint16:addr) never fails {
+    pick (addr) {
+        (0FF00hex) { pass raw joyp_read(@m.joypad); },
+        (0FF01hex) { pass m.serial.data; },
+        (0FF02hex) { pass raw sc_read(@m.serial); },
+        (0FF04hex) { pass raw div_read(@m.timer); },
+        (0FF05hex) { pass m.timer.tima; },
+        (0FF06hex) { pass m.timer.tma; },
+        (0FF07hex) { pass 0F8hexu8 | m.timer.tac; },
+        (0FF0Fhex) { pass 0E0hexu8 | m.requested; },
+        (0FF46hex) { pass m.dma.source; },
+        (*)        { pass 0FFhexu8; }
+    }
+};
+
+func:registers_write = NIL(Machine->:m, uint16:addr, uint8:v) never fails {
+    pick (addr) {
+        (0FF00hex) { if (raw joyp_write(@m.joypad, v)) { drop request(m, INT_JOYPAD); } },
+        (0FF01hex) { m.serial.data = v; },
+        (0FF02hex) { drop sc_write(@m.serial, v); },
+        (0FF04hex) { drop div_reset(@m.timer); },
+        (0FF05hex) { drop tima_write(@m.timer, v); },
+        (0FF06hex) { drop tma_write(@m.timer, v); },
+        (0FF07hex) { drop tac_write(@m.timer, v); },
+        (0FF0Fhex) { m.requested = v & 1Fhexu8; },
+        (0FF46hex) { m.dma.source = v; m.dma.wait = 2u8; },
+        (*)        { }
+    }
+    pass NIL;
+};
+
+// Is `addr` on the bus the DMA is reading from? VRAM has one of its own.
+func:in_vram = bool(uint16:addr) pure never fails { pass (addr >> 13u16) == 4u16; };
+func:taken = bool(Machine->:m, uint16:addr) never fails {
+    pass m.dma.busy && raw in_vram(addr) == raw in_vram((m.dma.page => uint16) << 8u16);
+};
+
+// What the CPU would read at `addr` now. It takes no time and changes nothing,
+// so a trace or a debugger can use it too.
+pub func:machine_peek = uint8(Machine->:m, uint16:addr) never fails {
+    if (addr < 0FE00hexu16) {
+        // Two readers, one bus: the CPU gets the byte the DMA asked for.
+        if (raw taken(m, addr)) { pass m.dma.byte; }
+        pass raw on_a_bus(m, addr);
+    }
+    if (addr < 0FF00hexu16) {
+        if (m.dma.busy) { pass 0FFhexu8; }
+        int64:at = (addr & 0FFhexu16) => int64;
+        pass is (at < OAM_SIZE) : m.oam[at] : 0u8;      // nothing is at FEA0-FEFF
+    }
+    if (addr == 0FFFFhexu16) { pass m.enabled; }
+    if (addr >= 0FF80hexu16) { pass m.hram[(addr & 7Fhexu16) => int64]; }
+    pass raw registers_read(m, addr);
+};
+
+// A write to a bus the DMA has taken is lost. That's a guess: the Pan Docs say
+// only that the CPU can't use it, and no test here looks.
+func:poke = NIL(Machine->:m, uint16:addr, uint8:v) never fails {
+    if (addr < 0FE00hexu16) {
+        if (raw taken(m, addr)) { pass NIL; }
+        pick (addr >> 13u16) {
+            (0u16, 1u16, 2u16, 3u16) { drop rom_write(@m.cart, addr, v, m.cycles); },
+            (4u16) { m.vram[(addr & 1FFFhexu16) => int64] = v; },
+            (5u16) { drop ram_write(@m.cart, addr, v, m.cycles); },
+            (*)    { m.wram[(addr & 1FFFhexu16) => int64] = v; }
+        }
+        pass NIL;
+    }
+    if (addr < 0FF00hexu16) {
+        int64:at = (addr & 0FFhexu16) => int64;
+        if (!m.dma.busy && at < OAM_SIZE) { m.oam[at] = v; }
+        pass NIL;
+    }
+    if (addr == 0FFFFhexu16) { m.enabled = v; pass NIL; }
+    if (addr >= 0FF80hexu16) { m.hram[(addr & 7Fhexu16) => int64] = v; pass NIL; }
+    drop registers_write(m, addr, v);
+    pass NIL;
+};
+
+// --- the CPU's side --------------------------------------------------------------------------------
+
+impl:Machine:Bus = {
+    func:read = uint8(Machine->:self, uint16:addr) never fails {
+        drop tick(self);
+        pass raw machine_peek(self, addr);
+    };
+
+    func:write = NIL(Machine->:self, uint16:addr, uint8:value) never fails {
+        drop tick(self);
+        drop poke(self, addr, value);
+        pass NIL;
+    };
+
+    func:idle = NIL(Machine->:self) never fails {
+        drop tick(self);
+        pass NIL;
+    };
+
+    func:glance = uint8(Machine->:self, uint16:addr) never fails {
+        pass raw machine_peek(self, addr);
+    };
+
+    func:pending = uint8(Machine->:self) never fails {
+        pass self.requested & self.enabled & 1Fhexu8;
+    };
+
+    func:acknowledge = NIL(Machine->:self, uint8:line) never fails {
+        self.requested = self.requested & ~(1u8 << (line & 7u8));
+        pass NIL;
+    };
+
+    func:button_low = bool(Machine->:self) never fails {
+        pass raw joypad_lines(@self.joypad) != 0Fhexu8;
+    };
+
+    func:stopping = NIL(Machine->:self) never fails {
+        drop div_reset(@self.timer);
+        self.stopped = true;
+        pass NIL;
+    };
+};

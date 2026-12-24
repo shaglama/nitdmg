@@ -1,0 +1,23 @@
+// Counts checks, and says which failed.
+
+mod:tally;
+
+use "../.nitpick/lib/nio.npk".*;
+
+pub struct:Tally = { int64:checks; int64:failed; };
+
+pub func:tally = Tally() never fails { pass Tally{ checks: 0i64, failed: 0i64 }; };
+
+pub func:check = NIL(Tally->:t, NioW->:out, string:what, bool:ok) {
+    t.checks = t.checks + 1i64;
+    if (!ok) {
+        t.failed = t.failed + 1i64;
+        relay nio_line(out, `FAILED: &{what}`);
+    }
+    pass NIL;
+};
+
+pub func:total = NIL(Tally->:t, NioW->:out, string:which) {
+    relay nio_line(out, `&{t.checks - t.failed} of &{t.checks} of &{which} checks passed`);
+    pass relay nio_end(out);
+};

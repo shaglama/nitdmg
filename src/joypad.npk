@@ -1,0 +1,49 @@
+// The joypad register, JOYP: eight buttons on four lines, in two rows that the
+// program selects. A line is low when a button in a selected row is held.
+//
+// From the Pan Docs' "Joypad Input" and "INT $60".
+
+mod:joypad;
+
+// The buttons, as bits of `held`: the direction row, then the other.
+pub fixed uint8:RIGHT  = 01hexu8;
+pub fixed uint8:LEFT   = 02hexu8;
+pub fixed uint8:UP     = 04hexu8;
+pub fixed uint8:DOWN   = 08hexu8;
+pub fixed uint8:A      = 10hexu8;
+pub fixed uint8:B      = 20hexu8;
+pub fixed uint8:SELECT = 40hexu8;
+pub fixed uint8:START  = 80hexu8;
+
+pub struct:Joypad = {
+    uint8:held;         // the buttons down now
+    uint8:rows;         // JOYP's bits 4 and 5: a 0 selects the row
+};
+
+pub func:joypad_after_boot = Joypad() never fails { pass Joypad{ held: 0u8, rows: 0u8 }; };
+
+// The four lines, 1 when high.
+pub func:joypad_lines = uint8(Joypad->:j) never fails {
+    uint8:low = 0u8;
+    if ((j.rows & 10hexu8) == 0u8) { low = low | (j.held & 0Fhexu8); }
+    if ((j.rows & 20hexu8) == 0u8) { low = low | (j.held >> 4u8); }
+    pass ~low & 0Fhexu8;
+};
+
+pub func:joyp_read = uint8(Joypad->:j) never fails {
+    pass 0C0hexu8 | j.rows | raw joypad_lines(j);
+};
+
+// Both of these are true when a line goes from high to low, which requests the
+// interrupt. Selecting a row does it as well as pressing a button.
+pub func:joyp_write = bool(Joypad->:j, uint8:v) never fails {
+    uint8:before = raw joypad_lines(j);
+    j.rows = v & 30hexu8;
+    pass (before & ~(raw joypad_lines(j))) != 0u8;
+};
+
+pub func:joypad_hold = bool(Joypad->:j, uint8:held) never fails {
+    uint8:before = raw joypad_lines(j);
+    j.held = held;
+    pass (before & ~(raw joypad_lines(j))) != 0u8;
+};

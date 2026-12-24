@@ -3,30 +3,20 @@
 // from HALT, the HALT bug and most of STOP never happen in it.
 //
 // THESE ARE THIS PROJECT'S OWN TESTS, not an outside judge. Each says what the
-// Pan Docs say. Part 3's hardware tests (halt_bug and mooneye's interrupt tests)
-// decide later about EI, HALT and interrupts; nothing planned decides about STOP
-// or the missing opcodes. The three about a push landing on IE aren't in the Pan
-// Docs: they are what mooneye's `ie_push` checks.
+// Pan Docs say, but for two things that come from mooneye's tests: a push landing
+// on IE (`ie_push`), and an interrupt arriving in the M-cycle of a fetch or of
+// HALT's sleep (`rapid_toggle` and the halt tests). The test ROMs judge EI, HALT
+// and interrupts; nothing planned judges STOP or the missing opcodes.
 
 mod:control;
 
 use "../../.nitpick/lib/nio.npk".*;
 use "../../src/alu.npk".{flags_byte};
 use "../../src/cpu.npk".*;
+use "../tally.npk".*;
 use "./flat_bus.npk".*;
 
 error:CannotPrint;
-
-struct:Tally = { int64:checks; int64:failed; };
-
-func:check = NIL(Tally->:t, NioW->:out, string:what, bool:ok) {
-    t.checks = t.checks + 1i64;
-    if (!ok) {
-        t.failed = t.failed + 1i64;
-        relay nio_line(out, `FAILED: &{what}`);
-    }
-    pass NIL;
-};
 
 // --- a machine with a program at 0100, SP at D000 and live interrupts ------------------
 
@@ -148,9 +138,9 @@ func:interrupts = NIL(Tally->:t, NioW->:out) {
     m.cpu.pc = 1234hexu16;
     drop flat_restart(@m.bus);
     drop steps(@m, 1i64);
-    relay check(t, out, "it takes five M-cycles: two idle, two pushes, one idle",
+    relay check(t, out, "it takes five M-cycles: a fetch thrown away, one idle, two pushes, one idle",
         m.bus.cycles == 5i64
-        && m.bus.log[0i64].pins == Pins.Idle && m.bus.log[1i64].pins == Pins.Idle
+        && m.bus.log[0i64].pins == Pins.Read && m.bus.log[0i64].addr == 1234hexu16 && m.bus.log[1i64].pins == Pins.Idle
         && m.bus.log[2i64].pins == Pins.Write && m.bus.log[2i64].addr == 0CFFFhexu16 && m.bus.log[2i64].data == 12hexu8
         && m.bus.log[3i64].pins == Pins.Write && m.bus.log[3i64].addr == 0CFFEhexu16 && m.bus.log[3i64].data == 34hexu8
         && m.bus.log[4i64].pins == Pins.Idle);
@@ -197,17 +187,33 @@ func:halting = NIL(Tally->:t, NioW->:out) {
     drop request(@m, 2u8);
     drop steps(@m, 1i64);
     relay check(t, out, "a request that isn't enabled doesn't wake it", m.cpu.mode == Mode.Halted);
-    drop request(@m, 1u8);
-    drop steps(@m, 1i64);
+    drop flat_restart(@m.bus);
+    m.bus.raise_after = 3i64;
+    m.bus.raise_lines = 1u8;
+    drop steps(@m, 4i64);
     relay check(t, out, "with IME on it wakes into the handler, to return after the HALT",
         m.cpu.pc == 0040hexu16 && raw pushed(@m) == 0101hexu16 && m.cpu.a == 0u8);
+    relay check(t, out, "the M-cycle that woke it is the first of the interrupt's five", m.bus.cycles == 7i64);
 
     Machine:n = raw machine(halt_inc[0i64...2i64], 1u8, 0u8);
     drop steps(@n, 2i64);
-    drop request(@n, 1u8);
-    drop steps(@n, 1i64);
+    drop flat_restart(@n.bus);
+    n.bus.raise_after = 3i64;
+    n.bus.raise_lines = 1u8;
+    drop steps(@n, 4i64);
     relay check(t, out, "with IME off it wakes and goes on, and the request stays",
         n.cpu.mode == Mode.Running && n.cpu.a == 1u8 && n.cpu.pc == 0102hexu16 && raw requested(@n) == 1u8);
+    relay check(t, out, "and the M-cycle that woke it was the next opcode's fetch", n.bus.cycles == 3i64);
+
+    // The interrupt arrives in the very M-cycle that fetches an opcode.
+    uint8[2]:incs = [3Chexu8, 3Chexu8];                             // INC A; INC A
+    Machine:o = raw machine(incs[0i64...2i64], 1u8, 0u8);
+    o.cpu.ime = true;
+    o.bus.raise_after = 2i64;
+    o.bus.raise_lines = 1u8;
+    drop steps(@o, 2i64);
+    relay check(t, out, "an interrupt that arrives with the fetch comes before that instruction",
+        o.cpu.pc == 0040hexu16 && raw pushed(@o) == 0101hexu16 && o.cpu.a == 1u8 && o.bus.cycles == 6i64);
     pass NIL;
 };
 
@@ -215,10 +221,10 @@ func:halt_bug = NIL(Tally->:t, NioW->:out) {
     uint8[2]:halt_inc = [76hexu8, 3Chexu8];                         // HALT; INC A
     Machine:l = raw machine(halt_inc[0i64...2i64], 1u8, 0u8);
     l.cpu.ime = true;
-    l.bus.raise_after = 1i64;
+    l.bus.raise_after = 2i64;
     l.bus.raise_lines = 1u8;
-    drop steps(@l, 2i64);
-    relay check(t, out, "an interrupt that arrives during the HALT, with IME on, is no bug",
+    drop steps(@l, 3i64);
+    relay check(t, out, "an interrupt that arrives right after the HALT, with IME on, is no bug",
         l.cpu.pc == 0040hexu16 && raw pushed(@l) == 0101hexu16);
 
     Machine:m = raw machine(halt_inc[0i64...2i64], 1u8, 1u8);
@@ -285,7 +291,7 @@ func:stopping = NIL(Tally->:t, NioW->:out) {
     relay check(t, out, "with a button held it's a two-byte HALT, and DIV isn't reset",
         o.cpu.mode == Mode.Halted && o.bus.stops == 0i64);
     drop request(@o, 1u8);
-    drop steps(@o, 1i64);
+    drop steps(@o, 2i64);
     relay check(t, out, "which an interrupt ends", o.cpu.a == 0u8 && o.cpu.b == 1u8 && o.cpu.pc == 0103hexu16);
 
     Machine:p = raw machine(stop_inc[0i64...3i64], 1u8, 1u8);
@@ -332,7 +338,7 @@ func:booting = NIL(Tally->:t, NioW->:out) {
 
 func:main = int32(cstring[]:_~argv) {
     NioW:out = raw nio_stdout();
-    Tally:t = Tally{ checks: 0i64, failed: 0i64 };
+    Tally:t = raw tally();
     enabling(@t, @out) ?! CannotPrint;
     interrupts(@t, @out) ?! CannotPrint;
     halting(@t, @out) ?! CannotPrint;
@@ -340,8 +346,7 @@ func:main = int32(cstring[]:_~argv) {
     stopping(@t, @out) ?! CannotPrint;
     locking(@t, @out) ?! CannotPrint;
     booting(@t, @out) ?! CannotPrint;
-    nio_line(@out, `&{t.checks - t.failed} of &{t.checks} control checks passed`) ?! CannotPrint;
-    nio_end(@out) ?! CannotPrint;
+    total(@t, @out, "the CPU's own") ?! CannotPrint;
     if (t.failed != 0i64) { exit 1i32; }
     exit 0i32;
 };
