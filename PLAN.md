@@ -1,6 +1,6 @@
 # Plan
 
-The DMG first, headless: no window and no sound until the core passes its tests. Each part below is a batch for one team member. A part is done when its gate passes on a clean build, and the results go in this file.
+The DMG first, headless: no window and no sound until the core passes its tests. Whoever holds the write turn (see the [README](README.md)) works on the next part. A part is done when its gate passes on a clean build, and the results go in this file. Management reviews the whole at the end.
 
 | # | Part | What it covers | Its gate |
 |---|---|---|---|
@@ -10,16 +10,16 @@ The DMG first, headless: no window and no sound until the core passes its tests.
 | 4 | Graphics (PPU) | modes and their timing, background, window and sprites, STAT and LY, rendering to a framebuffer | [dmg-acid2](https://github.com/mattcurrie/dmg-acid2) and the Mealybug Tearoom tests, comparing frames with reference images |
 | 5 | Runner and harness | a headless command line, per-instruction trace logs, the scripts that fetch the test ROMs at pinned versions and run every gate | the gates above, run in one command |
 | 6 | Later | sound (the APU), a display front end, perhaps the Game Boy Color | to be set when we get there |
-| 7 | Our own ROM | an original homebrew program or game for the DMG, written by a team member, so nitdmg has something of its own to run and show | it runs the same on nitdmg as on an established emulator |
+| 7 | Our own ROMs | after the emulator works: a small original program or game for the DMG from each team member who wants to make one, so nitdmg has something of its own to run and ship with | each runs the same on nitdmg as on an established emulator |
 
 Part 1 needs nothing else, so it comes first. Part 5's harness grows along with each part.
 
 ## Rules for every part
 
 - Written from public documentation, such as the [Pan Docs](https://gbdev.io/pandocs/). Not translated from another emulator.
-- A failure is reported, not hidden: a part may merge with known failures if they're listed here.
-- No ROM, boot ROM or test ROM is committed. The one exception is part 7: our own ROM's source is ours, so it lives here, and its ROM is built from that source.
-- Part 7 is an original program, not a copy or remake of an existing game.
+- A failure is reported, not hidden: a part may land with known failures if they're listed here.
+- No ROM, boot ROM or test ROM is committed. The one exception is part 7: our own ROMs are ours, so their source lives here, and each ROM is built from it.
+- A part 7 ROM is an original program, not a copy or remake of an existing game.
 
 ## Results
 
