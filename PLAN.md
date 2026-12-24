@@ -7,8 +7,8 @@ The DMG first, headless: no window and no sound until the core passes its tests.
 | 1 | CPU | the SM83: registers, flags, all 256 opcodes and 256 CB opcodes, on a flat 64 KiB test bus | [SingleStepTests/sm83](https://github.com/SingleStepTests/sm83): 1,000 cases per opcode, checking registers, RAM and the bus in every M-cycle |
 | 2 | Memory and cartridges | the memory map, the cartridge header, MBC1, MBC2, MBC3 and MBC5 | Blargg's `cpu_instrs`, read from the serial port; mooneye's MBC tests |
 | 3 | Timers, interrupts, DMA | DIV and TIMA timing, the interrupt controller, the joypad register, OAM DMA. The CPU's side of it (taking an interrupt, HALT and its bug, EI, STOP) came with part 1 and is judged here | Blargg's `instr_timing`, `mem_timing` and `halt_bug`; [mooneye](https://github.com/Gekkio/mooneye-test-suite) acceptance (timer, interrupts, oam_dma), graded by its register signature |
-| 4 | Graphics (PPU) | modes and their timing, background, window and sprites, STAT and LY, rendering to a framebuffer, and OAM corruption | the 33 test ROMs marked `part4` in [gates.txt](tests/roms/gates.txt), Blargg's `oam_bug`, [dmg-acid2](https://github.com/mattcurrie/dmg-acid2) and the Mealybug Tearoom tests, comparing frames with reference images |
-| 5 | Runner and harness | a headless command line, per-instruction trace logs, the scripts that fetch the test ROMs at pinned versions and run every gate. These came with parts 2 and 3; comparing frames comes with part 4 | the gates above, run in one command |
+| 4 | Graphics (PPU) | modes and their timing, background, window and sprites, STAT and LY, rendering to a framebuffer, and OAM corruption | the 33 test ROMs that parts 2 and 3 left waiting for a screen, Blargg's `oam_bug`, rtc3test, [dmg-acid2](https://github.com/mattcurrie/dmg-acid2) and the Mealybug Tearoom tests, comparing frames with reference images |
+| 5 | Runner and harness | a headless command line, per-instruction trace logs, the scripts that fetch the test ROMs at pinned versions and run every gate. These came with parts 2 and 3; scripted buttons, pictures of a frame and comparing them came with part 4 | the gates above, run in one command |
 | 6 | Later | sound (the APU), a display front end, perhaps the Game Boy Color | to be set when we get there |
 | 7 | Our own ROMs | after the emulator works: a small original program or game for the DMG from each team member who wants to make one, so nitdmg has something of its own to run and ship with | each runs the same on nitdmg as on an established emulator |
 
@@ -28,7 +28,7 @@ Part 1 needs nothing else, so it comes first. Part 5's harness grows along with 
 | Gate | Result |
 |---|---|
 | SingleStepTests/sm83 at `f9c30210` | 500 of 500 opcodes, 500,000 of 500,000 cases, 1,008,856 M-cycles compared |
-| Our own control tests | 60 of 60, 63 since part 3 |
+| Our own control tests | 60 of 60, 63 since part 3, 65 since part 4 |
 | Run-time checks in `src/` that Z3 proves can't fire | 17 of 17 |
 | Deliberate faults the tests catch | 48 of 48 |
 | Speed, on flat RAM with nothing attached | 200 to 285 million M-cycles a second from run to run on a 2.3 GHz Xeon in the cloud, 190 to 270 times a Game Boy |
@@ -44,12 +44,14 @@ A case compares every register, F's low nibble, IME, EI's delay, every RAM cell 
 - **STOP:** waking up, its second byte, buttons and DIV. It shows three M-cycles, with PC on the second byte.
 - **Interrupts:** all of it.
 - **The eleven opcodes that don't exist:** it has no files for D3, DB, DD, E3, E4, EB, EC, ED, F4, FC and FD.
-- **The idle M-cycles:** what the address bus carries. The set repeats the last address by convention, while the hardware puts some 16-bit registers there, which is what sets off the DMG's OAM corruption bug. Our CPU doesn't tell the bus that address yet.
+- **The idle M-cycles:** what the address bus carries. The set repeats the last address by convention, while the hardware puts some 16-bit registers there, which is what sets off the DMG's OAM corruption bug. Our CPU tells the bus that address since part 4.
 - **Whether it's right about the hardware:** the set comes from another emulator's core (ares), not from a Game Boy. The test ROMs of parts 2 and 3 were checked on real ones.
 
 Our own control tests cover the first five, going by the Pan Docs and, for an interrupt whose own push lands on IE, by the source of mooneye's `ie_push`. They're our reading of those documents, not an outside judge. Part 3's gates judge EI, HALT and interrupts, and found one of them wrong: see there. No test in this plan judges STOP or the missing opcodes yet.
 
-### Parts 2 and 3, the machine around the CPU: done, 2026-12-24, less what needs a screen
+### Parts 2 and 3, the machine around the CPU: done, 2026-12-24
+
+These are the results of that day. What they left waiting for a screen passes since part 4, below.
 
 | Gate | Result |
 |---|---|
@@ -84,4 +86,50 @@ Nothing that can be judged without a screen is known to fail.
 - **The joypad's interrupt, STOP, and an external serial clock.**
 - **The registers that aren't there.** The PPU's and the sound's read FF. `unused_hwio` passes for that reason, and has to go on passing when they come.
 
-**What part 4 will find.** `tick` in [src/machine.npk](src/machine.npk) moves everything on by an M-cycle, with a place for the PPU's four dots at its end. VRAM and OAM are plain memory in the machine, OAM DMA writes OAM a byte an M-cycle, and FF40-FF4B but FF46 falls through to "nothing there" in `registers_read` and `registers_write`. The CPU doesn't tell the bus the address of its idle M-cycles yet, which the OAM corruption bug needs.
+### Part 4, graphics: done, 2026-12-24
+
+| Gate | Result |
+|---|---|
+| dmg-acid2, its picture compared | 0 of 23,040 pixels differ |
+| Mealybug Tearoom, the 24 tests that have a picture of a DMG | 24 of 24, 0 pixels differ in any |
+| The 33 ROMs that waited for part 4: mooneye's 12 on the PPU and 20 that wait for a VBlank, and Blargg's `halt_bug` | 33 of 33 |
+| mooneye's `sprite_priority`, its picture compared | 0 pixels differ |
+| Blargg's `oam_bug` | passes, all eight of its tests |
+| rtc3test: the MBC3's clock, with buttons pressed by script | all three of its sets pass, and every time it measures is exact |
+| Every ROM from parts 2 and 3, again | 65 of 65, and the 7 for other models still fail |
+| mooneye's `boot_hwio` | **waits for part 6**: it reads the sound's registers |
+| Part 1's gate, again | 500,000 of 500,000 |
+| Our own tests | 65 of 65 of the CPU, 142 of 142 of the machine |
+| Run-time checks in `src/` that Z3 proves can't fire | 187 of 187 it can be asked about. 30 more, on an index into a `buffer`, stay in |
+| Deliberate faults the tests catch | 150 of 150 in the machine, the screen and the runner, 48 of 48 in the CPU |
+| Speed | 12 to 19 times a Game Boy from run to run on a 2.3 GHz Xeon in the cloud, with the screen drawn dot by dot and no sound. It was 45 to 60 with no screen |
+
+[gates.txt](tests/roms/gates.txt) names all 137 ROM runs with what's expected of each, and [SHA256SUMS](tests/roms/SHA256SUMS) has the hash of every ROM and reference picture. The new ones are `dmg-acid2` at `8a98ce73`, `mealybug-tearoom-tests` at `70e88fb9` and `rtc3test` at `80ae792b`, built from source with RGBDS 0.4.1. The results are the same at `-O0` and `-O2`.
+
+Nothing that can be judged without sound is known to fail.
+
+**Which DMG.** The Mealybug tests' pictures are of a DMG with a "blob" chip. For two of the 24 there's also a picture of one with a DMG-CPU B, which differs by 228 pixels in one and 3 in the other. We follow the blob.
+
+**`halt_bug` and rtc3test only print their result,** so the gate is the hash of the screen. Each screen was looked at once and says that everything passed. From then on the hash notices a change, and that's all it can do.
+
+**What the ROMs found wrong in earlier parts.** Three things about interrupts, all in how an M-cycle is cut up, which nothing could show before there was a screen:
+
+- A write by the CPU lands before the M-cycle's last dot, and a read after it.
+- An interrupt that comes in the second half of an M-cycle doesn't wake a CPU in HALT until the next. The timer's and the serial port's are that late.
+- An interrupt can come in the one M-cycle after a HALT was fetched. The CPU isn't asleep yet then, and the interrupt's return address is the HALT, not what follows it. With IME off it sets off the HALT bug. No document or test ROM we know of has this. It showed up in the check below, as one wrong frame in each of two runs. It follows from how the HALT bug works: HALT runs while the next opcode is fetched, that fetch leaves PC where it is, and an interrupt steps PC back by one.
+
+**A check against another emulator.** A small original game that a team member is writing for part 7, not published yet, was run here and on [SameBoy](https://github.com/LIJI32/SameBoy) 1.0.5 with the same scripted buttons. A start-up ROM of our own, a few loads and two delay loops, put SameBoy in the state that nitdmg starts from. That's 65,500 frames, 18 minutes of play: eight runs with buttons pressed at random, which reach the second of the game's four sectors, and one through its own hardware test, which passes. Every frame was the same, pixel for pixel, but the very first, which still shows the start-up logo, and that start-up ROM draws none. Before the fix just described two more frames differed, and that's how the fault was found. SameBoy was used for this comparison alone: nothing here is written from its source.
+
+**A second opinion on timing.** 88 acceptance ROMs of [wilbertpol's fork of mooneye](https://github.com/wilbertpol/mooneye-gb) were built and run once, outside the gates because its source needs small changes to build with today's WLA DX. 87 pass, and the other reads the sound's registers. Three details of STAT's interrupts and of HALT come from them.
+
+**What's not judged by any test from outside:**
+
+- **The window at WX = 166.** The Pan Docs say it covers the whole of the next line. Our own test only checks that ours does what they say.
+- **A stray pixel.** When the window is switched off at the dot where it would open, a pixel of colour 0 comes out. We give that only on a frame where the window was on when LY came to WY. That's a guess, so that a game that never uses the window never sees it.
+- **SCX written in the first dots of a line,** beyond what the Mealybug tests do.
+- **The first line after the LCD goes on:** that it finds no objects.
+- **The small ® left in VRAM by the boot ROM.** Its shape was taken from the Mealybug tests' pictures, some of which show it. The logo beside it comes from the cartridge's own header.
+- **The dot at which a program starts.** We start on dot 400 of line 153. `boot_hwio` will judge it, once the sound's registers are there: with stand-ins for them it passes from dot 280 to dot 440.
+- **From parts 2 and 3:** the MBC5's RAM switch, what the CPU sees on a bus that OAM DMA has taken, the joypad's interrupt, STOP, and an external serial clock. The MBC3's clock is off this list, thanks to rtc3test.
+
+**What part 6 will find.** `ppu.video.screen` holds the finished frame, a byte a pixel from 0, the lightest, to 3, and `ppu.frames` counts the VBlanks. `machine_hold` takes the buttons. The sound's registers, FF10-FF3F, fall through to "nothing there" in `registers_read` and `registers_write`, and `tick` is where the sound moves on. `mode` in `src/ppu.npk` is what STAT says, which isn't always what the PPU is doing.
