@@ -1,0 +1,30 @@
+// Finding 2: refused, NITPICK-PICK-003, though the arms cover all 256 values.
+mod:pick_all_bytes;
+
+func:half = int32(uint8:b) never fails {
+    int32:r = pick (b) {
+        (0u8..127u8)   { give 1i32; },
+        (128u8..255u8) { give 2i32; }
+    };
+    pass r;
+};
+
+func:main = int32(cstring[]:_~argv) {
+    if ((raw half(200u8)) != 2i32) { exit 1i32; }
+    exit 0i32;
+};
+
+func:failsafe = int32(Error:e) {
+    pick (e) {
+        (IntOverflow)    { exit 20i32; },
+        (OutOfBounds)    { exit 21i32; },
+        (HeapOom)        { exit 22i32; },
+        (HeapBadRequest) { exit 23i32; },
+        (WildLeak)       { exit 24i32; },
+        (Unreachable)    { exit 25i32; },
+        (StackExhausted) { exit 26i32; },
+        (MachineFault)   { exit 27i32; },
+        (*)              { exit 99i32; }
+    }
+    exit 99i32;
+};

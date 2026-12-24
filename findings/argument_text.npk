@@ -1,0 +1,23 @@
+// Finding 3: refused, NITPICK-TYPE-036: a `cstring` can't go in a template.
+mod:argument_text;
+
+func:main = int32(cstring[]:argv) {
+    string:path = `&{argv[0i64]}.json`;
+    if (path.len < 6i64) { exit 1i32; }
+    exit 0i32;
+};
+
+func:failsafe = int32(Error:e) {
+    pick (e) {
+        (IntOverflow)    { exit 20i32; },
+        (OutOfBounds)    { exit 21i32; },
+        (HeapOom)        { exit 22i32; },
+        (HeapBadRequest) { exit 23i32; },
+        (WildLeak)       { exit 24i32; },
+        (Unreachable)    { exit 25i32; },
+        (StackExhausted) { exit 26i32; },
+        (MachineFault)   { exit 27i32; },
+        (*)              { exit 99i32; }
+    }
+    exit 99i32;
+};

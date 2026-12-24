@@ -1,0 +1,32 @@
+// Finding 1: npkc accepts it, then `llc -O0` crashes and `opt -O2` runs for minutes. See FINDINGS.md.
+mod:big_array_field;
+
+struct:Machine = { uint8[65536]:ram; };
+
+func:load = uint8(Machine->:m, uint16:addr) never fails { pass m.ram[addr => int64]; };
+func:store = NIL(Machine->:m, uint16:addr, uint8:v) never fails {
+    m.ram[addr => int64] = v;
+    pass NIL;
+};
+
+func:main = int32(cstring[]:_~argv) {
+    Machine:m = Machine{ ram: [] };
+    drop store(@m, 0C000hexu16, 7u8);
+    if ((raw load(@m, 0C000hexu16)) != 7u8) { exit 1i32; }
+    exit 0i32;
+};
+
+func:failsafe = int32(Error:e) {
+    pick (e) {
+        (IntOverflow)    { exit 20i32; },
+        (OutOfBounds)    { exit 21i32; },
+        (HeapOom)        { exit 22i32; },
+        (HeapBadRequest) { exit 23i32; },
+        (WildLeak)       { exit 24i32; },
+        (Unreachable)    { exit 25i32; },
+        (StackExhausted) { exit 26i32; },
+        (MachineFault)   { exit 27i32; },
+        (*)              { exit 99i32; }
+    }
+    exit 99i32;
+};
