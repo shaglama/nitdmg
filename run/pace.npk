@@ -1,0 +1,44 @@
+// When each frame is due: a Game Boy's clock against this computer's.
+//
+// A Game Boy makes 1,048,576 M-cycles a second, so 2048 of them take 1,953,125
+// nanoseconds, exactly. Each time is reckoned from the start and not from the one before,
+// so nothing adds up, however long the game goes on.
+//
+// THIS IS WHERE SOUND WILL TAKE OVER. A sound card has a clock of its own, a little off
+// this one, and it's heard when it runs dry. With sound, a frame is due when the card is
+// about to need more of it, and what asks `pace_due` now will ask that.
+
+mod:pace;
+
+fixed int64:STEP = 2048i64;             // M-cycles
+fixed int64:STEP_TIME = 1953125i64;     // nanoseconds
+
+// So far behind, it isn't made up for by running faster. The computer was asleep, say.
+fixed int64:TOO_LATE = 100000000i64;
+
+Rules<int64>:Moment = { $ >= 0i64, $ < 4611686018427387904i64 };
+
+// At this many M-cycles it's this time.
+pub struct:Pace = { limit<Moment> int64:cycles; limit<Moment> int64:time; };
+
+pub func:pace_from = Pace(limit<Moment> int64:cycles, limit<Moment> int64:now) never fails {
+    pass Pace{ cycles: cycles, time: now };
+};
+
+// The time for the machine to have made so many M-cycles.
+pub func:pace_due = int64(Pace->:p, int64:cycles) never fails {
+    int64:passed = cycles -% p.cycles;
+    if (passed < 0i64 || passed > 1000000000i64) { pass p.time; }
+    int64:steps = passed / STEP;
+    int64:time = p.time + steps * STEP_TIME;
+    int64:at = p.cycles + steps * STEP;
+    if (time >= 4611686018427387904i64 || at >= 4611686018427387904i64) { pass p.time; }
+    p.time = time;
+    p.cycles = at;
+    pass time + (passed % STEP) * STEP_TIME / STEP;
+};
+
+// Has the time for that passed so long ago that it's better to go on from now?
+pub func:pace_lost = bool(Pace->:p, int64:cycles, int64:now) never fails {
+    pass now -% raw pace_due(p, cycles) > TOO_LATE;
+};

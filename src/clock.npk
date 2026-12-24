@@ -1,9 +1,9 @@
 // The MBC3's real-time clock: seconds, minutes, hours and a nine-bit day count,
 // kept by the cartridge's own crystal and battery.
 //
-// Time here is the emulated machine's, so a run is the same every time. A front
-// end that wants a clock which goes on while the emulator is off adds the time
-// it was away when it loads the cartridge's save.
+// Time here is the emulated machine's, so a run is the same every time. For a
+// clock that goes on while the emulator is off, save.npk adds the time it was
+// away when it brings a save back.
 //
 // THE CLOCK IS BROUGHT UP TO DATE ONLY WHEN IT'S LOOKED AT: when a latch, or a
 // write to one of its registers, needs to know what it says. Nothing else can
@@ -71,17 +71,19 @@ func:catch_up = NIL(Clock->:c, int64:now) never fails {
     pass NIL;
 };
 
+// The five registers as they are now.
+pub func:clock_running = uint8[5](Clock->:c, int64:now) never fails {
+    drop catch_up(c, now);
+    pass [
+        c.seconds, c.minutes, c.hours, c.days =>! uint8,
+        ((c.days >> 8u16) =>! uint8)
+            | (is (c.halted) : 40hexu8 : 0u8) | (is (c.carry) : 80hexu8 : 0u8)
+    ];
+};
+
 // 6000-7FFF: writing 00 and then 01 copies the running clock to where it's read.
 pub func:clock_latch = NIL(Clock->:c, uint8:v, int64:now) never fails {
-    if (c.armed && v == 1u8) {
-        drop catch_up(c, now);
-        c.latched[0i64] = c.seconds;
-        c.latched[1i64] = c.minutes;
-        c.latched[2i64] = c.hours;
-        c.latched[3i64] = c.days =>! uint8;
-        c.latched[4i64] = ((c.days >> 8u16) =>! uint8)
-            | (is (c.halted) : 40hexu8 : 0u8) | (is (c.carry) : 80hexu8 : 0u8);
-    }
+    if (c.armed && v == 1u8) { c.latched = raw clock_running(c, now); }
     c.armed = v == 0u8;
     pass NIL;
 };
@@ -107,6 +109,32 @@ pub func:clock_write = NIL(Clock->:c, uint8:which, uint8:v, int64:now) never fai
             c.carry = (v & 80hexu8) != 0u8;
         },
         (*) { }
+    }
+    pass NIL;
+};
+
+// `seconds` go by at once.
+//
+// Once a clock shows a time that clocks do, whole days change only the day count.
+// It comes to that within the 64 seconds, 64 minutes and 32 hours that its
+// registers can hold. So this takes steps of a second to get there, then the days
+// in one, then the seconds that are left.
+pub func:clock_advance = NIL(Clock->:c, int64:seconds) never fails {
+    fixed int64:A_DAY = 86400i64;
+    if (c.halted) { pass NIL; }
+    int64:left = seconds;
+    while (left > 0i64 && (c.seconds > 59u8 || c.minutes > 59u8 || c.hours > 23u8)) decreases left {
+        drop next_second(c);
+        left = left - 1i64;
+    }
+    if (left <= 0i64) { pass NIL; }
+    int64:days = (c.days => int64) + left / A_DAY;
+    if (days > 511i64) { c.carry = true; }
+    c.days = (days & 1FFhexi64) =>! uint16;
+    left = left % A_DAY;
+    while (left > 0i64) decreases left {
+        drop next_second(c);
+        left = left - 1i64;
     }
     pass NIL;
 };

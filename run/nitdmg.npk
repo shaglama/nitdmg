@@ -23,6 +23,7 @@ use "../src/cartridge.npk".*;
 use "../src/cpu.npk".*;
 use "../src/machine.npk".*;
 use "../src/serial.npk".{serial_take};
+use "./game.npk".*;
 use "./keys.npk".*;
 use "./png.npk".*;
 use "./trace.npk".*;
@@ -41,22 +42,6 @@ func:letter_of = string(uint8:b) {
     uint8[1]:one = [b];
     uint8[]:view = one[0i64...1i64];
     pass string_concat(string_from_bytes(view.ptr, view.len), "");
-};
-
-func:text_of = string(cstring:c) never fails {
-    pass string_concat(string_from_bytes(c.ptr, c.len), "");
-};
-
-// A whole number from 1 to 99,999, or 0 for anything else.
-func:number_in = int64(string:s) never fails {
-    if (s.len > 5i64) { pass 0i64; }
-    int64:n = 0i64;
-    for (int64:i in 0i64...s.len) {
-        uint8:b = s.ptr[i];
-        if (b < 48u8 || b > 57u8) { pass 0i64; }
-        n = n * 10i64 + ((b - 48u8) => int64);
-    }
-    pass n;
 };
 
 // The options, or NIL if they can't be understood.
@@ -101,11 +86,6 @@ func:options_in = Options?(cstring[]:argv) {
     }
     if (o.rom.len == 0i64) { pass NIL; }
     pass o;
-};
-
-func:load = Cartridge(string:path) {
-    string:file = relay read_file(relay to_cstring(path));
-    pass relay cartridge_from(string_bytes(file));
 };
 
 // Runs the ROM until the test is over or the time is up.
@@ -203,15 +183,6 @@ func:main = int32(cstring[]:argv) {
     if (v == Verdict.Failed) { exit 1i32; }
     if (v == Verdict.Running && o.test != Test.None) { exit 3i32; }
     exit 0i32;
-};
-
-func:why = string(Error:e) never fails {
-    pick (e) {
-        (cartridge.CartridgeTooShort) { pass "too short to be a ROM"; },
-        (cartridge.CartridgeTooLong)  { pass "longer than any cartridge, 8 MiB"; },
-        (cartridge.CartridgeUnknown)  { pass "a kind of cartridge nitdmg doesn't have"; },
-        (*)                           { pass "can't be read"; }
-    }
 };
 
 func:failsafe = int32(Error:e) {

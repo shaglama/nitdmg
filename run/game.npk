@@ -1,0 +1,36 @@
+// What the programs that run a ROM have in common: their command line, and the file.
+
+mod:game;
+
+use "../src/cartridge.npk".*;
+
+pub func:text_of = string(cstring:c) never fails {
+    pass string_concat(string_from_bytes(c.ptr, c.len), "");
+};
+
+// A whole number from 1 to 99,999, or 0 for anything else.
+pub func:number_in = int64(string:s) never fails {
+    if (s.len > 5i64) { pass 0i64; }
+    int64:n = 0i64;
+    for (int64:i in 0i64...s.len) {
+        uint8:b = s.ptr[i];
+        if (b < 48u8 || b > 57u8) { pass 0i64; }
+        n = n * 10i64 + ((b - 48u8) => int64);
+    }
+    pass n;
+};
+
+pub func:load = Cartridge(string:path) {
+    string:file = relay read_file(relay to_cstring(path));
+    pass relay cartridge_from(string_bytes(file));
+};
+
+// Why a ROM can't be loaded.
+pub func:why = string(Error:e) never fails {
+    pick (e) {
+        (cartridge.CartridgeTooShort) { pass "too short to be a ROM"; },
+        (cartridge.CartridgeTooLong)  { pass "longer than any cartridge, 8 MiB"; },
+        (cartridge.CartridgeUnknown)  { pass "a kind of cartridge nitdmg doesn't have"; },
+        (*)                           { pass "can't be read"; }
+    }
+};

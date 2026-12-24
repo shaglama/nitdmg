@@ -1,0 +1,289 @@
+// Plays a ROM in a window:
+//
+//   play ROM [--scale N] [--seconds N] [--speed]
+//
+// The arrows are the cross, X is A, Z is B, Enter is START and Backspace is SELECT, or the
+// right Shift. P pauses, F12 saves a picture beside the ROM, and Escape ends the game, as
+// closing the window does.
+//
+// `--scale` makes the picture N times a Game Boy's, where otherwise it's as large as fits.
+// `--seconds` ends the game after so many of the Game Boy's seconds, and `--speed` says at
+// the end how long they took.
+//
+// THE LOOP: run the machine to its next VBlank, show the frame, look after the save, and
+// wait until a Game Boy would be there too, taking in keys all the while.
+//
+// It exits with 0 when the user ended it, 1 when the display went away or the save couldn't
+// be written, and 2 when it can't start.
+
+mod:play;
+
+use "../.nitpick/lib/nio.npk".*;
+use "../.nitpick/lib/nstr.npk".{nstr_starts_with};
+use "../src/cartridge.npk".*;
+use "../src/cpu.npk".*;
+use "../src/machine.npk".*;
+use "../src/ppu.npk".{ppu_is_on};
+use "../src/save.npk".{SaveWrongSize};
+use "./game.npk".*;
+use "./keyboard.npk".*;
+use "./linux.npk".*;
+use "./pace.npk".*;
+use "./png.npk".*;
+use "./savefile.npk".*;
+use "./window.npk".*;
+use "./x11.npk".*;
+
+error:CannotPrint;
+
+fixed int64:CYCLES_A_SECOND = 1048576i64;
+
+// A frame is 17,556 M-cycles. With the screen off there are none, and this is as long as we
+// go without looking at the keys.
+fixed int64:LONGEST = 20000i64;
+
+struct:Options = { string:rom; int64:scale; int64:seconds; bool:speed; };
+
+func:options_in = Options?(cstring[]:argv) {
+    Options:o = Options{ rom: "", scale: 0i64, seconds: 0i64, speed: false };
+    int64:n = argv.len;
+    int64:i = 1i64;
+    while (i < n) decreases n - i {
+        string:word = raw text_of(argv[i]);
+        i = i + 1i64;
+        if (string_equals(word, "--speed")) { o.speed = true; continue; }
+        if (!(raw nstr_starts_with(word, "--"))) {
+            if (o.rom.len != 0i64) { pass NIL; }
+            o.rom = move(word);
+            continue;
+        }
+        if (i >= n) { pass NIL; }
+        int64:number = raw number_in(raw text_of(argv[i]));
+        i = i + 1i64;
+        if (number == 0i64) { pass NIL; }
+        if (string_equals(word, "--seconds")) { o.seconds = number; }
+        else if (string_equals(word, "--scale") && number <= MOST) { o.scale = number; }
+        else { pass NIL; }
+    }
+    if (o.rom.len == 0i64) { pass NIL; }
+    pass o;
+};
+
+struct:Game = {
+    string:rom;
+    Cpu:cpu;
+    Machine:machine;
+    Keyboard:keyboard;
+    SaveFile:save;
+    bool:told;                  // that the save can't be written
+    int64:frames;               // whole ones
+    int64:lost;                 // times it was so late that it went on from there
+};
+
+// Runs to the next VBlank. True when the screen holds a whole frame then, or is off.
+func:run_frame = bool(Game->:g) never fails {
+    Machine->:m = @g.machine;
+    int64:before = m.ppu.frames;
+    int64:until = m.cycles +% LONGEST;
+    while (m.ppu.frames == before && m.cycles < until)
+        decreases 2i64 * (until - m.cycles) + (is (g.cpu.woken) : 1i64 : 0i64) {
+        drop cpu_step(@g.cpu, m);
+    }
+    pass m.ppu.frames != before || !(raw ppu_is_on(@m.ppu));
+};
+
+// Saves the screen beside the ROM, under the first of `game-1.png` to `game-999.png` that's free.
+func:take_picture = NIL(Game->:g, NioW->:out) {
+    buffer:image = raw png_of(@g.machine.ppu.video.screen);
+    for (int64:n in 1i64..999i64) {
+        string:path = relay path_beside(g.rom, `-&{n}.png`);
+        Result<fd>:made = open(relay to_cstring(path), (((O_WRONLY | O_CREAT) | O_EXCL) => int32) => int64, 1A4hexi64);
+        if (made.is_error) { if (made.err == Exists) { continue; } fail made.err; }
+        relay close(made.value);
+        relay write_file(relay to_cstring(path), string_from_bytes(image.ptr, image.len));
+        pass relay nio_line(out, `nitdmg: the screen is in &{path}`);
+    }
+    pass NIL;
+};
+
+func:name_of = string(string:path) {
+    int64:n = path.len;
+    while (n > 0i64 && path.ptr[n - 1i64] != 47u8) decreases n { n = n - 1i64; }
+    pass relay string_slice(path, n, path.len);
+};
+
+// Says once that the save can't be written, and once that it can again.
+func:tell_of_save = NIL(Game->:g, NioW->:out) {
+    if (g.save.failing == g.told) { pass NIL; }
+    g.told = g.save.failing;
+    pass relay nio_line(out, is (g.told) :
+        `nitdmg: &{g.save.path} can't be written! Trying again every ten seconds.` :
+        `nitdmg: &{g.save.path} is written after all.`);
+};
+
+// Plays until the user has had enough, or until this many M-cycles if it isn't 0.
+func:play = NIL(Game->:g, Window->:w, int64:cycles, NioW->:out) {
+    string:title = (relay name_of(g.rom)) + " - nitdmg";
+    Machine->:m = @g.machine;
+    Pace:pace = raw pace_from(m.cycles, mono_now());
+    bool:whole = false;                                 // the machine is at the end of a frame,
+    bool:unseen = false;                                // and the window hasn't got it yet
+    bool:picture = false;                               // F12 was pressed
+    bool:paused = false;
+    while (cycles == 0i64 || m.cycles < cycles) unbounded {     // for as long as somebody plays
+        drop machine_hold(m, raw keyboard_look(@g.keyboard));
+        whole = raw run_frame(g);
+        unseen = whole;
+        if (whole) { g.frames = g.frames +% 1i64; }
+        drop save_look(@g.save, m);
+        relay tell_of_save(g, out);
+
+        if (raw pace_lost(@pace, m.cycles, mono_now())) {
+            g.lost = g.lost +% 1i64;
+            pace = raw pace_from(m.cycles, mono_now());
+        }
+        int64:until = raw pace_due(@pace, m.cycles);
+        bool:early = true;
+        while (early) unbounded {                       // until the frame's time is up, or the pause is over
+            if (unseen && relay window_show(w, @m.ppu.video.screen)) { unseen = false; }
+            relay window_wait(w, is (paused) : -1i64 : until);
+            bool:more = true;
+            while (more) unbounded {                    // until all that has come is dealt with
+                Command?:wanted = relay window_event(w, @g.keyboard);
+                more = wanted != NIL;
+                pick (wanted ?? Command.Nothing) {
+                    (Command.Nothing) { },
+                    (Command.Quit)    { pass NIL; },
+                    (Command.Picture) { picture = true; },
+                    (Command.Pause) {
+                        paused = !paused;
+                        relay window_title(w, is (paused) : title + " (paused)" : title + "");
+                        if (paused) { drop save_rest(@g.save, m); }
+                        else {
+                            pace = raw pace_from(m.cycles, mono_now());
+                            until = mono_now();
+                        }
+                    }
+                }
+            }
+            if (picture && whole) {
+                Result<NIL>:taken = take_picture(g, out);
+                if (taken.is_error) { relay nio_line(out, "nitdmg: the picture couldn't be saved"); }
+                picture = false;
+            }
+            early = paused || until -% mono_now() > 0i64;
+        }
+    }
+    pass NIL;
+};
+
+// Why the game didn't start, or didn't go on.
+func:reason = string(Error:e) never fails {
+    pick (e) {
+        (x11.DisplayUnknown)   { pass "there's no DISPLAY to open a window on, or it's another computer's"; },
+        (x11.DisplayAbsent)    { pass "nothing answers at the DISPLAY"; },
+        (x11.DisplayRefused)   { pass "the display won't let nitdmg in"; },
+        (x11.DisplayGone)      { pass "the display has gone away"; },
+        (x11.DisplayConfused)  { pass "the display said something nitdmg doesn't understand"; },
+        (save.SaveWrongSize)   { pass "the save beside it isn't this cartridge's. Move it away to start without one."; },
+        (savefile.SaveUnreadable) { pass "the save beside it can't be read, and playing on would write over it"; },
+        (savefile.SaveInUse)   { pass "another nitdmg is playing it"; },
+        (*) { pass "something went wrong with a file or the display"; }
+    }
+};
+
+func:main = int32(cstring[]:argv) {
+    NioW:out = raw nio_stdout();
+    Options?:given = options_in(argv) ?! CannotPrint;
+    if (given == NIL) {
+        nio_line(@out, "usage: play ROM [--scale N] [--seconds N] [--speed]") ?! CannotPrint;
+        exit 2i32;
+    }
+    Options:o = move(given) ??! CannotPrint;
+
+    Result<Cartridge>:loaded = load(o.rom);
+    if (loaded.is_error) {
+        nio_line(@out, `&{o.rom}: &{raw why(loaded.err)}`) ?! CannotPrint;
+        exit 2i32;
+    }
+    Cartridge:cart = move(loaded.value);
+    if (raw header_checksum(@cart) != cart.rom[014Dhexi64]) {
+        nio_line(@out, `&{o.rom}: the header's checksum is wrong, and a real DMG wouldn't start it`) ?! CannotPrint;
+    }
+    Result<SaveFile>:kept = save_begin(o.rom, @cart);
+    if (kept.is_error) {
+        nio_line(@out, `&{o.rom}: &{raw reason(kept.err)}`) ?! CannotPrint;
+        exit 2i32;
+    }
+
+    // From here on, being asked to stop ends the game the way Escape does, save and all.
+    Keyboard:keyboard = raw keyboard_new();
+    Result<Window>:opened = open_window(o.rom, o.scale, @keyboard);
+    if (opened.is_error) {
+        nio_line(@out, `nitdmg: &{raw reason(opened.err)}`) ?! CannotPrint;
+        exit 2i32;
+    }
+    Window:w = move(opened.value);
+
+    Cpu:cpu = raw cpu_after_boot(cart.rom[014Dhexi64]);
+    Game:g = Game{
+        rom: o.rom + "", cpu: cpu, machine: raw machine_after_boot(move(cart)), keyboard: keyboard,
+        save: move(kept.value), told: false, frames: 0i64, lost: 0i64
+    };
+    int64:from = mono_now();
+    Result<NIL>:over = play(@g, @w, o.seconds * CYCLES_A_SECOND, @out);
+    int64:took = (mono_now() - from) / 1000000i64;
+    drop save_rest(@g.save, @g.machine);
+
+    int32:status = 0i32;
+    if (over.is_error) {
+        if (over.err != StopAsked) {
+            nio_line(@out, `nitdmg: &{raw reason(over.err)}`) ?! CannotPrint;
+            status = 1i32;
+        }
+    }
+    if (g.save.failing) {
+        nio_line(@out, `nitdmg: &{g.save.path} couldn't be written, and what the game saved last is lost`) ?! CannotPrint;
+        status = 1i32;
+    }
+    if (o.speed) {
+        int64:due = (g.machine.cycles *% 1000i64) / CYCLES_A_SECOND;
+        nio_line(@out, `&{g.frames} frames, &{w.drawn} of them shown. &{due} ms of a Game Boy's time in &{took} ms, late &{g.lost} times`) ?! CannotPrint;
+    }
+    nio_end(@out) ?! CannotPrint;
+    exit status;
+};
+
+func:open_window = Window(string:rom, int64:scale, Keyboard->:keyboard) {
+    X:x = relay x_connect(relay requests_to_stop());
+    pass relay window_open(move(x), (relay name_of(rom)) + " - nitdmg", scale, keyboard);
+};
+
+func:failsafe = int32(Error:e) {
+    pick (e) {
+        (CannotPrint)        { exit 10i32; },
+        // `main` deals with all of these; only a `?!` could bring one here.
+        (cartridge.CartridgeTooShort, cartridge.CartridgeTooLong, cartridge.CartridgeUnknown,
+         save.SaveWrongSize, savefile.SaveUnreadable, savefile.SaveInUse, linux.NameTooLong,
+         x11.DisplayUnknown, x11.DisplayAbsent, x11.DisplayRefused, x11.DisplayGone,
+         x11.DisplayConfused, x11.StopAsked) { exit 2i32; },
+        (IntOverflow)        { exit 20i32; },
+        (OutOfBounds)        { exit 21i32; },
+        (ShiftRange)         { exit 22i32; },
+        (DivByZero)          { exit 23i32; },
+        (DivOverflow)        { exit 24i32; },
+        (RequiresViolated)   { exit 25i32; },
+        (EnsuresViolated)    { exit 26i32; },
+        (DecreasesViolated)  { exit 27i32; },
+        (HeapOom)            { exit 28i32; },
+        (HeapBadRequest)     { exit 29i32; },
+        (WildLeak)           { exit 30i32; },
+        (Unreachable)        { exit 31i32; },
+        (StackExhausted)     { exit 32i32; },
+        (MachineFault)       { exit 33i32; },
+        (LimitViolated)      { exit 34i32; },
+        (InvariantViolated)  { exit 35i32; },
+        (*)                  { exit 99i32; }
+    }
+    exit 99i32;
+};

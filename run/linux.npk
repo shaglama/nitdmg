@@ -1,0 +1,135 @@
+// What the player asks of Linux that Nitpick has no word for.
+//
+// EVERY `sys` IN nitdmg IS IN THIS FILE. Nitpick checks that a system call's result is
+// looked at, and nothing more: not that the call's number is the one that was meant, nor
+// that a length fits what it's the length of. So they're kept together, few and short, and
+// each hands the kernel numbers, a string that ends in a zero byte, or an array of a size
+// the call's manual gives.
+//
+// The numbers are x86-64's. From the Linux man-pages: section 2 for each call, and unix(7)
+// for a socket's address.
+
+mod:linux;
+
+pub error:NameTooLong;
+
+fixed int64:SYS_RT_SIGPROCMASK = 14i64;
+fixed int64:SYS_SOCKET         = 41i64;
+fixed int64:SYS_CONNECT        = 42i64;
+fixed int64:SYS_FLOCK          = 73i64;
+fixed int64:SYS_FSYNC          = 74i64;
+fixed int64:SYS_RENAME         = 82i64;
+fixed int64:SYS_CLOCK_GETTIME  = 228i64;
+fixed int64:SYS_PPOLL          = 271i64;
+fixed int64:SYS_SIGNALFD4      = 289i64;
+
+// Not to wait in a read or a write, and to close when another program starts. The same two
+// bits mean that for a socket and for a signalfd.
+fixed int64:PROMPT = 80800hexi64;
+
+fixed int64:A_SECOND = 1000000000i64;
+
+func:descriptor = OwnedFd(int64:n) never fails { pass own_fd((n =>! int32) =>! fd); };
+
+// --- a socket ------------------------------------------------------------------------------
+
+// Connects to the program on this machine that listens at `name`: a file's path or, if it's
+// `abstract`, a name that the kernel keeps and no folder shows.
+pub func:connect_to = OwnedFd(string:name, bool:abstract) {
+    // Two bytes for the family, AF_UNIX. Then a path ends with a zero byte, and an abstract
+    // name begins with one and ends where the address does.
+    uint8[110]:address = [];
+    if (name.len == 0i64 || name.len > 107i64) { fail NameTooLong; }
+    address[0i64] = 1u8;
+    int64:from = is (abstract) : 3i64 : 2i64;
+    for (int64:i in 0i64...name.len) { address[from + i] = name.ptr[i]; }
+    uint8[]:used = address[0i64...name.len + 3i64];
+
+    int64:socket = relay sys(SYS_SOCKET, 1i64, 1i64 | PROMPT, 0i64);        // SOCK_STREAM
+    OwnedFd:s = raw descriptor(socket);
+    discard(relay sys(SYS_CONNECT, socket, used.ptr, used.len));
+    pass move(s);
+};
+
+// --- waiting ---------------------------------------------------------------------------------
+
+pub struct:Ready = { bool:first; bool:second; };
+
+// Waits until one of two descriptors has something to read, or the monotonic clock says
+// `until`, or for good if that's negative. With `to_write`, what it waits for from the first
+// is room to write. One that's broken is ready too: using it then says what's wrong.
+pub func:wait_for = Ready(OwnedFd->:first, OwnedFd->:second, bool:to_write, int64:until) {
+    // A `struct pollfd` is eight bytes: the descriptor, what's asked and what's found.
+    fixed int64:TO_READ = 1i64;
+    fixed int64:TO_WRITE = 4i64;
+    int64:asks = is (to_write) : TO_WRITE : TO_READ;
+    int64[2]:asked = [
+        (first.value => int64) | (asks << 32i64),
+        (second.value => int64) | (TO_READ << 32i64)
+    ];
+    int64[]:list = asked[0i64...2i64];
+    Result<int64>:found = Result{value: 0i64};
+    if (until < 0i64) {
+        found = sys(SYS_PPOLL, list.ptr, 2i64, 0i64, 0i64, 8i64);
+    } else {
+        int64:left = until -% mono_now();
+        if (left < 0i64) { left = 0i64; }
+        int64[2]:time = [left / A_SECOND, left % A_SECOND];
+        int64[]:most = time[0i64...2i64];
+        found = sys(SYS_PPOLL, list.ptr, 2i64, most.ptr, 0i64, 8i64);
+    }
+    if (found.is_error) {
+        if (found.err != Interrupted) { fail found.err; }
+        pass Ready{ first: false, second: false };
+    }
+    pass Ready{ first: (asked[0i64] >> 48i64) != 0i64, second: (asked[1i64] >> 48i64) != 0i64 };
+};
+
+// From now on, asking this program to stop (Ctrl-C, `kill`, or the terminal closing) is
+// something to read from what this returns, and no longer the end of it. So it can finish
+// what it's writing.
+pub func:requests_to_stop = OwnedFd() {
+    fixed int64:STOPS = (1i64 << 0i64) | (1i64 << 1i64) | (1i64 << 14i64);  // SIGHUP, SIGINT and SIGTERM
+    int64[1]:set = [STOPS];
+    int64[]:signals = set[0i64...1i64];
+    discard(relay sys(SYS_RT_SIGPROCMASK, 0i64, signals.ptr, 0i64, 8i64));  // SIG_BLOCK
+    pass raw descriptor(relay sys(SYS_SIGNALFD4, -1i64, signals.ptr, 8i64, PROMPT));
+};
+
+// --- the time of day --------------------------------------------------------------------------
+
+// Seconds since 1970.
+pub func:wall_clock = int64() {
+    int64[2]:time = [0i64, 0i64];
+    int64[]:into = time[0i64...2i64];
+    discard(relay sys(SYS_CLOCK_GETTIME, 0i64, into.ptr));                  // CLOCK_REALTIME
+    pass time[0i64];
+};
+
+// --- files ------------------------------------------------------------------------------------
+
+// Not back until what was written is on the disk. For a folder, that's its list of names.
+pub func:to_disk = NIL(OwnedFd->:file) {
+    discard(relay sys(SYS_FSYNC, file.value));
+    pass NIL;
+};
+
+// `to` is the new file from one moment to the next: whoever opens it, and however this ends,
+// it's the whole of the old one or the whole of the new one.
+pub func:rename_over = NIL(string:from, string:to) {
+    cstring:source = relay to_cstring(from);
+    cstring:target = relay to_cstring(to);
+    discard(relay sys(SYS_RENAME, source.ptr, target.ptr));
+    pass NIL;
+};
+
+// Marks an open file as taken, until it's closed or this program ends. False when another
+// program has it.
+pub func:take = bool(OwnedFd->:file) {
+    Result<int64>:r = sys(SYS_FLOCK, file.value, 6i64);                     // LOCK_EX | LOCK_NB
+    if (r.is_error) {
+        if (r.err == WouldBlock) { pass false; }
+        fail r.err;
+    }
+    pass true;
+};

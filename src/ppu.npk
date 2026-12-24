@@ -90,7 +90,7 @@ pub func:ppu_after_boot = Ppu() never fails {
     };
 };
 
-func:is_on = bool(Ppu->:p) never fails { pass (p.video.lcdc & LCDC_ON) != 0u8; };
+pub func:ppu_is_on = bool(Ppu->:p) never fails { pass (p.video.lcdc & LCDC_ON) != 0u8; };
 
 // --- interrupts -------------------------------------------------------------------------------
 
@@ -252,7 +252,7 @@ func:run = NIL(Ppu->:p, int64:dots, int64:heard, bool:oam_taken) never fails
     requires dots >= 0i64 && dots <= 4i64
 {
     p.requested = 0u8;
-    if (!(raw is_on(p))) { pass NIL; }
+    if (!(raw ppu_is_on(p))) { pass NIL; }
     int64:to = p.dot + dots;
     if (to <= p.quiet) { pass raw go_to(p, to); }
     for (int64:i in 0i64...dots) {
@@ -330,7 +330,7 @@ func:repaint = NIL(Ppu->:p, Palette->:which, uint8:v) never fails {
 // The interrupts that a write requests are left in `requested`.
 pub func:ppu_write = NIL(Ppu->:p, uint16:addr, uint8:v) never fails {
     p.requested = 0u8;
-    bool:lit = raw is_on(p);
+    bool:lit = raw ppu_is_on(p);
     pick (addr) {
         (0FF40hex) {
             p.video.lcdc = v;
@@ -386,7 +386,7 @@ func:copy_row = NIL(Ppu->:p, limit<Row> int64:from, limit<Row> int64:to) never f
 // If the CPU gets in its way, the row it's at is overwritten with a mix of
 // itself and the row before. The Pan Docs give the formulas.
 pub func:ppu_strain = NIL(Ppu->:p, Strain:how) never fails {
-    if (!(raw is_on(p)) || p.line >= HEIGHT || p.first_line) { pass NIL; }
+    if (!(raw ppu_is_on(p)) || p.line >= HEIGHT || p.first_line) { pass NIL; }
     int64:row = (p.dot - 3i64) >> 2i64;
     if (row < 1i64 || row > 19i64) { pass NIL; }
     bool:counting = how == Strain.ReadAndCount;

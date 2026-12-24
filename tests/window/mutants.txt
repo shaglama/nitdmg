@@ -1,0 +1,96 @@
+# Faults in the player: its window, its keys, its saves and what it asks of Linux. One a
+# line, as in tests/cpu/mutants.txt. Those in keyboard.npk and pace.npk are in the
+# machine's list, with the tests that judge them.
+#
+# Four things in the player aren't here, because nothing on a display in memory can tell
+# whether they're right. They're there because the protocol or the manual says so: the
+# padding after the maker's name (Xvfb's has 20 letters and needs none), a message that comes
+# in two halves, a read that finds nothing after all, and asking for a held key's repeats
+# without a release between them (the release and the press come together, so the game never
+# sees one alone).
+#
+#   FILE :: what's there ==> what goes in its place
+#
+# --- what it asks of Linux
+run/linux.npk :: is (abstract) : 3i64 : 2i64 ==> 2i64
+run/linux.npk :: is (abstract) : 3i64 : 2i64 ==> 3i64
+run/linux.npk :: asks = is (to_write) : TO_WRITE : TO_READ ==> asks = TO_WRITE
+run/linux.npk :: (second.value => int64) | (TO_READ << 32i64) ==> (second.value => int64)
+run/linux.npk :: int64[2]:time = [left / A_SECOND, left % A_SECOND]; ==> int64[2]:time = [0i64, 0i64];
+run/linux.npk :: int64[2]:time = [left / A_SECOND, left % A_SECOND]; ==> int64[2]:time = [left / A_SECOND, 999999999i64];
+run/linux.npk :: (1i64 << 0i64) | (1i64 << 1i64) | (1i64 << 14i64) ==> (1i64 << 1i64) | (1i64 << 14i64)
+run/linux.npk :: (1i64 << 0i64) | (1i64 << 1i64) | (1i64 << 14i64) ==> (1i64 << 0i64) | (1i64 << 14i64)
+run/linux.npk :: (1i64 << 0i64) | (1i64 << 1i64) | (1i64 << 14i64) ==> (1i64 << 0i64) | (1i64 << 1i64)
+run/linux.npk ::     pass time[0i64]; ==>     pass time[0i64] + 86400i64;
+run/linux.npk ::     discard(relay sys(SYS_FSYNC, file.value)); ==>     discard(file.value);
+run/linux.npk :: sys(SYS_FLOCK, file.value, 6i64) ==> sys(SYS_FLOCK, file.value, 5i64)
+run/linux.npk :: if (r.err == WouldBlock) { pass false; } ==> if (r.err == WouldBlock) { pass true; }
+# --- the protocol
+run/x11.npk :: if (x.from != 0i64) { ==> if (false) {
+run/x11.npk :: if (((x.used - x.start) & 3i64) != 0i64) ==> if (false)
+run/x11.npk :: if (kind != 1u8 && kind != 35u8) { pass 32i64; } ==> pass 32i64;
+run/x11.npk ::     x.next_id = x.next_id +% 1u32; ==>     x.next_id = x.next_id;
+run/x11.npk ::     if (raw nstr_starts_with(display, "unix:")) { from = 4i64; } ==>     
+run/x11.npk ::     if (over == from || (over < display.len && display.ptr[over] != 46u8)) { fail DisplayUnknown; } ==>     if (over == from) { fail DisplayUnknown; }
+run/x11.npk ::     if (over == from || (over < display.len ==>     if ((over < display.len
+run/x11.npk :: string_equals(address + "\n", host) ==> string_equals(address, host)
+run/x11.npk :: (display.len == 0i64 || string_equals(display, number)) ==> true
+run/x11.npk ::         drop x_put_text(x, secret); ==>         drop x_put_text(x, COOKIE);
+run/x11.npk ::     if (raw x_byte(@x, 0i64) != 1u8) { fail DisplayRefused; } ==>     
+run/x11.npk ::     x.width = raw x_16(@x, screen + 20i64); ==>     x.width = raw x_16(@x, screen + 22i64);
+run/x11.npk ::     x.depth = raw x_byte(@x, screen + 38i64); ==>     x.depth = 24u8;
+# --- the window
+run/window.npk ::     drop x_put_32(x, 228003hexu32); ==>     drop x_put_32(x, 228001hexu32);
+run/window.npk ::     drop x_put_32(x, 228003hexu32); ==>     drop x_put_32(x, 28003hexu32);
+run/window.npk ::     drop x_put_32(x, 228003hexu32); ==>     drop x_put_32(x, 208003hexu32);
+run/window.npk ::     drop x_put_32(x, 228003hexu32); ==>     drop x_put_32(x, 220003hexu32);
+run/window.npk :: level * 0101hexi64 ==> level * 0091hexi64
+run/window.npk :: (3i64 - shade) * 55hexi64 ==> shade * 55hexi64
+run/window.npk :: 32i64 + 4i64 * (i * each + n) ==> 32i64 + 4i64 * (i * each + each - 1i64 - n)
+run/window.npk :: (first + i) =>! uint8, n, symbol ==> (first + i + 1i64) =>! uint8, n, symbol
+run/window.npk :: is (width / WIDTH < height / HEIGHT) : width / WIDTH : height / HEIGHT ==> width / WIDTH
+run/window.npk :: x.width * 3i64 / 4i64, x.height * 3i64 / 4i64 ==> x.width, x.height
+run/window.npk ::     relay set_numbers(@x, id, protocols, ATOM, close[0i64...1i64]); ==>     
+run/window.npk ::         if (!w.changed[y]) { continue; } ==>         if (w.changed[y] && y % 2i64 == 0i64) { continue; }
+run/window.npk ::                 drop x_put_16(x, (over - at) * n); ==>                 drop x_put_16(x, (over - at) * n - 1i64);
+run/window.npk ::                 drop x_put_16(x, y * n); ==>                 drop x_put_16(x, y * n + 1i64);
+run/window.npk ::     int64:left = (w.width - WIDTH * n) / 2i64; ==>     int64:left = 0i64;
+run/window.npk ::     int64:top = (w.height - HEIGHT * n) / 2i64; ==>     int64:top = 0i64;
+run/window.npk ::     drop x_put_16(x, (to - from) * n); ==>     drop x_put_16(x, (to - from) * n - 1i64);
+run/window.npk ::             to = y + 1i64; ==>             to = y;
+run/window.npk ::     for (uint8:shade in 0u8..3u8) { ==>     for (uint8:shade in 0u8..2u8) {
+run/window.npk ::             if (w.shown[i] != shade) { w.shown[i] = shade; w.changed[y] = true; differs = true; } ==>             if (w.shown[i] != shade) { w.shown[i] = shade; w.changed[y] = i % 2i64 == 0i64; differs = true; }
+run/window.npk ::         w.asked = true; ==>         w.asked = false;
+run/window.npk ::     int64:n = raw larger(width, height); ==>     int64:n = w.scale;
+run/window.npk ::         drop change_all(w); ==>         
+run/window.npk ::         (1u8)  { w.asked = false; }, ==>         (1u8)  { },
+run/window.npk ::         (3u8)  { drop keyboard_release(k, raw x_byte(x, 1i64)); }, ==>         (3u8)  { },
+run/window.npk ::         (10u8) { drop keyboard_let_go(k); }, ==>         (10u8) { },
+run/window.npk ::         (12u8) { relay uncover(w, 0i64, HEIGHT); }, ==>         (12u8) { },
+run/window.npk :: raw x_32(x, 12i64) == w.closing ==> raw x_32(x, 12i64) == w.protocols
+# --- the save's file
+run/savefile.npk ::     if (n <= start + 1i64) { pass rom + ending; } ==>     pass rom + ending;
+run/savefile.npk ::         if (!(take(@file) ?| true)) { fail SaveInUse; } ==>         
+run/savefile.npk :: relay save_restore(c, string_bytes(old_one.value), relay wall_clock()); ==> discard(relay wall_clock());
+run/savefile.npk ::         else if (old_one.err != NotFound) { fail SaveUnreadable; } ==>         
+run/savefile.npk ::     string:fresh = f.path + ".new"; ==>     string:fresh = f.path + "";
+run/savefile.npk ::     relay to_disk(@file); ==>     
+run/savefile.npk ::     relay close(release_fd(move(file))); ==>     
+run/savefile.npk ::     relay rename_over(fresh, f.path); ==>     
+run/savefile.npk ::     f.failing = r.is_error; ==>     f.failing = false;
+run/savefile.npk :: wall_clock() ?| 0i64 ==> 0i64
+run/savefile.npk ::     if (m.cart.changed) { ==>     if (false) {
+run/savefile.npk :: f.quiet >= QUIET && !f.failing ==> f.quiet >= LONG && !f.failing
+run/savefile.npk ::     if (f.kept && (f.waiting || m.cart.changed || m.cart.has_clock)) { drop save_now(f, m); } ==>     
+# --- the player
+run/play.npk ::     drop save_rest(@g.save, @g.machine); ==>     
+run/play.npk ::         if (over.err != StopAsked) { ==>         if (true) {
+run/play.npk ::         if (over.err != StopAsked) { ==>         if (false) {
+run/play.npk ::                         relay window_title(w, is (paused) : title + " (paused)" : title + ""); ==>                         
+run/play.npk ::             relay window_wait(w, is (paused) : -1i64 : until); ==>             relay window_wait(w, 0i64);
+run/play.npk ::             early = paused || until -% mono_now() > 0i64; ==>             early = until -% mono_now() > 0i64;
+run/play.npk ::             early = paused || until -% mono_now() > 0i64; ==>             early = false;
+run/play.npk ::         drop machine_hold(m, raw keyboard_look(@g.keyboard)); ==>         drop machine_hold(m, raw keyboard_look(@g.keyboard) & 7Fhexu8);
+run/play.npk ::     g.told = g.save.failing; ==>     
+run/play.npk ::             if (unseen && relay window_show ==>             if (relay window_show
+run/play.npk :: fixed int64:LONGEST = 20000i64; ==> fixed int64:LONGEST = 17000i64;

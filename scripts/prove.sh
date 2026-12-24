@@ -1,9 +1,10 @@
 #!/bin/sh
-# Ask Z3 whether any run-time check in src/ can ever fire.
+# Ask Z3 whether any run-time check in src/ can ever fire, or in the parts of the player
+# that only work things out: the keyboard, the pace, and the page of system calls.
 #
 # Nitpick puts a check behind each `+`, shift, index and contract, and writes
 # each one out as a problem for Z3: `unsat` means no input makes it fire. This
-# collects those of src/ from the runner, which uses all of it.
+# collects them from the player, which uses all of src/.
 #
 # One kind is left out: what a function demands of its own arguments, by
 # `requires` or a parameter's `limit`, seen from inside the function, which
@@ -20,10 +21,10 @@ command -v z3 >/dev/null 2>&1 || die "z3 is needed (4.16.0 is the version Nitpic
 dir=build/proofs
 rm -rf build/proofs
 mkdir -p "$dir"
-.nitpick/build/npkc run/nitdmg.npk -o "$dir/program.ll" --obligations "$dir"
+.nitpick/build/npkc run/play.npk -o "$dir/program.ll" --obligations "$dir"
 
-modules=$(ls src/*.npk | sed 's|src/||; s|\.npk||' | paste -sd'|' -)
-grep -E "@\"npk\.($modules)\." "$dir/rows.txt" > "$dir/ours.txt" || die "no obligations found for src/"
+modules=$(ls src/*.npk run/keyboard.npk run/pace.npk run/linux.npk | sed 's|.*/||; s|\.npk||' | paste -sd'|' -)
+grep -E "@\"npk\.($modules)\." "$dir/rows.txt" > "$dir/ours.txt" || die "no obligations found"
 
 # Rows with solver tier `c` were settled by the compiler itself: that every
 # `pick` covers its type. The rest go to Z3, a function at a time.
@@ -47,7 +48,7 @@ for file in $(cut -f1 "$dir/ours.txt" | sort -u); do
         else open=$((open + 1)); say "not proved ($answer): $what"; fi
     done < "$dir/$file.answers"
 done
-say "$proved run-time checks in src/ proved never to fire, $open not proved; $compiler more settled by the compiler"
+say "$proved run-time checks proved never to fire, $open not proved; $compiler more settled by the compiler"
 unasked=$(awk -F'\t' '$5 == "0"' "$dir/ours.txt" | wc -l)
 other=$(awk -F'\t' '$5 == "0" && $3 != "bounds"' "$dir/ours.txt" | wc -l)
 say "$unasked checks on an index into a buffer can't be asked about, and stay in"

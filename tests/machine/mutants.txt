@@ -167,3 +167,43 @@ run/keys.npk :: frame <= before ==> frame < before
 run/keys.npk :: k.buttons = k.buttons | (b ?? 0u8); ==> k.buttons = b ?? 0u8;
 run/keys.npk :: k.frame > frame ==> k.frame >= frame
 run/png.npk :: if (x != 0i64) ==> if (x > 1i64)
+# --- what the battery keeps
+src/cartridge.npk :: (03hex, 06hex, 09hex, 0Fhex, 10hex, 13hex, 1Bhex, 1Ehex) { pass true; } ==> (03hex, 06hex, 09hex, 0Fhex, 10hex, 13hex, 1Bhex) { pass true; }
+src/cartridge.npk :: (03hex, 06hex, 09hex, 0Fhex, 10hex, 13hex, 1Bhex, 1Ehex) { pass true; } ==> (03hex, 06hex, 09hex, 0Fhex, 10hex, 12hex, 13hex, 1Bhex, 1Ehex) { pass true; }
+src/cartridge.npk :: if (at < c.ram.len && c.ram[at] != byte) ==> if (at < c.ram.len)
+src/cartridge.npk :: { c.ram[at] = byte; c.changed = true; } ==> { c.ram[at] = byte; }
+src/cartridge.npk :: drop clock_write(@c.clock, c.ram_select, v, now); c.changed = true; ==> drop clock_write(@c.clock, c.ram_select, v, now);
+src/save.npk ::         clock[20i64 + 4i64 * i] = c.clock.latched[i]; ==>         clock[20i64 + 4i64 * i] = running[i];
+src/save.npk :: raw clock_running(@c.clock, now) ==> raw clock_running(@c.clock, 0i64)
+src/save.npk :: (wall >> (8i64 * i)) ==> (wall >> (56i64 - 8i64 * i))
+src/save.npk :: buffer_new(is (c.has_clock) : ram + CLOCK_PART : ram) ==> buffer_new(ram + CLOCK_PART)
+src/save.npk ::     if (more != 0i64 && more != CLOCK_PART && more != CLOCK_PART - 4i64) { fail SaveWrongSize; } ==>     if (more < 0i64) { fail SaveWrongSize; }
+src/save.npk ::     if (more != 0i64 && !c.has_clock) { fail SaveWrongSize; } ==>     
+src/save.npk :: && more != CLOCK_PART - 4i64 ==> 
+src/save.npk :: is (c.mapper == Mapper.Mbc2) : 0Fhexu8 : 0FFhexu8 ==> 0FFhexu8
+src/save.npk ::     drop clock_latch(@c.clock, 1u8, 0i64); ==>     
+src/save.npk :: if (saved > 0i64 && saved < wall) ==> if (saved < wall)
+src/save.npk :: clock_advance(@c.clock, wall - saved) ==> clock_advance(@c.clock, 0i64)
+src/clock.npk ::     if (days > 511i64) { c.carry = true; } ==>     
+src/clock.npk :: while (left > 0i64 && (c.seconds > 59u8 || c.minutes > 59u8 || c.hours > 23u8)) ==> while (left > 0i64 && (c.seconds > 59u8 || c.minutes > 59u8))
+src/clock.npk :: while (left > 0i64 && (c.seconds > 59u8 || c.minutes > 59u8 || c.hours > 23u8)) ==> while (left > 0i64 && (c.minutes > 59u8 || c.hours > 23u8))
+src/clock.npk ::     if (c.halted) { pass NIL; } ==>     
+src/clock.npk ::     if (left <= 0i64) { pass NIL; } ==>     
+# --- the player's keyboard and pace
+run/keyboard.npk :: { what = 4i64; button = A; } ==> { what = 4i64; button = B; }
+run/keyboard.npk :: { what = 5i64; button = B; } ==> { what = 4i64; button = B; }
+run/keyboard.npk ::     if (k.known[what] && k.place[what] != place) { pass NIL; } ==>     
+run/keyboard.npk :: k.known[what] && k.place[what] != place ==> k.known[what]
+run/keyboard.npk ::     if (k.button[n] != 0u8 || k.command[n] != Command.Nothing) { pass NIL; } ==>     
+run/keyboard.npk :: k.button[n] != 0u8 || k.command[n] != Command.Nothing ==> k.button[n] != 0u8
+run/keyboard.npk ::     if (k.down[n]) { pass Command.Nothing; } ==>     
+run/keyboard.npk ::     k.tapped = k.tapped | b; ==>     
+run/keyboard.npk ::     k.tapped = 0u8; ==>     
+run/keyboard.npk :: { k.across = b; } ==> { }
+run/keyboard.npk :: { k.along = b; } ==> { }
+run/keyboard.npk ::     k.down = []; ==>     
+run/keyboard.npk ::     k.down[key => int64] = false; ==>     
+run/pace.npk :: STEP_TIME = 1953125i64 ==> STEP_TIME = 1953124i64
+run/pace.npk :: + (passed % STEP) * STEP_TIME / STEP ==> 
+run/pace.npk ::     p.cycles = at; ==>     
+run/pace.npk :: raw pace_due(p, cycles) > TOO_LATE ==> raw pace_due(p, cycles) >= TOO_LATE

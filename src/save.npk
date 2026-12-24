@@ -1,0 +1,66 @@
+// What a cartridge's battery keeps, as the bytes of a file.
+//
+// THE LAYOUT IS THE ONE OTHER EMULATORS USE, so a save can go from one to another: the
+// RAM as it is and, for an MBC3 with a clock, 48 bytes more. Those are ten numbers of
+// four bytes, the five registers of the running clock and the five that were latched,
+// and then eight bytes of time: the seconds from 1970 to when it was saved. In each the
+// lowest byte comes first. Some write only four bytes of time, or leave the clock out,
+// and both can be read.
+//
+// The clock's layout is from the page about it on BGB's site (bgb.bircd.org/rtcsave.html).
+
+mod:save;
+
+use "./cartridge.npk".*;
+use "./clock.npk".*;
+
+pub error:SaveWrongSize;        // it can't be this cartridge's
+
+fixed int64:REGISTERS = 40i64;
+fixed int64:CLOCK_PART = REGISTERS + 8i64;
+
+// The file for a cartridge as it is at `now`, in M-cycles, which is `wall` by the clock on
+// the wall, in seconds since 1970.
+pub func:save_image = buffer(Cartridge->:c, int64:now, int64:wall) never fails {
+    uint8[48]:clock = [];
+    uint8[5]:running = raw clock_running(@c.clock, now);
+    for (int64:i in 0i64...5i64) {
+        clock[4i64 * i] = running[i];
+        clock[20i64 + 4i64 * i] = c.clock.latched[i];
+    }
+    for (int64:i in 0i64...8i64) { clock[REGISTERS + i] = ((wall >> (8i64 * i)) & 0FFhexi64) =>! uint8; }
+
+    int64:ram = c.ram.len;
+    buffer:file = buffer_new(is (c.has_clock) : ram + CLOCK_PART : ram);
+    for (int64:i in 0i64...file.len) {
+        file[i] = is (i >= ram && i - ram < CLOCK_PART) : clock[i - ram] : c.ram[i];
+    }
+    pass file;
+};
+
+// Puts a file's bytes back into a cartridge that hasn't run yet, and moves its clock on by
+// the time since. If that's less than nothing, because somebody has set the wall's clock
+// back, the cartridge's stays where it was.
+pub func:save_restore = NIL(Cartridge->:c, fixed uint8[]:file, int64:wall) {
+    int64:ram = c.ram.len;
+    int64:more = file.len - ram;
+    if (more != 0i64 && more != CLOCK_PART && more != CLOCK_PART - 4i64) { fail SaveWrongSize; }
+    if (more != 0i64 && !c.has_clock) { fail SaveWrongSize; }
+    uint8[48]:clock = [];
+    for (int64:i in 0i64...more) { clock[i] = file[ram + i]; }
+    uint8:kept = is (c.mapper == Mapper.Mbc2) : 0Fhexu8 : 0FFhexu8;     // the MBC2's RAM is four bits wide
+    for (int64:i in 0i64...ram) { c.ram[i] = file[i] & kept; }
+    if (more == 0i64) { pass NIL; }
+
+    // Written the way a program does, so that no register gets a bit it doesn't have: what was
+    // latched first, then a latch, then what was running.
+    for (int64:i in 0i64...5i64) { drop clock_write(@c.clock, 8u8 +% (i =>! uint8), clock[20i64 + 4i64 * i], 0i64); }
+    drop clock_latch(@c.clock, 0u8, 0i64);
+    drop clock_latch(@c.clock, 1u8, 0i64);
+    for (int64:i in 0i64...5i64) { drop clock_write(@c.clock, 8u8 +% (i =>! uint8), clock[4i64 * i], 0i64); }
+
+    int64:saved = 0i64;
+    for (int64:i in 0i64...8i64) { saved = saved | ((clock[REGISTERS + i] => int64) << (8i64 * i)); }
+    if (saved > 0i64 && saved < wall) { drop clock_advance(@c.clock, wall - saved); }
+    pass NIL;
+};

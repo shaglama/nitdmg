@@ -1,6 +1,7 @@
 // What the test ROMs leave open about the machine around the CPU: the MBC3 and
 // its clock, the MBC5's RAM, the joypad, STOP, the serial port's data, the DMA's
-// hold on the buses, the LCD going off and on, and cartridges that can't be loaded.
+// hold on the buses, the LCD going off and on, cartridges that can't be loaded, what's
+// saved of them, and the player's keyboard and pace.
 //
 // THESE ARE THIS PROJECT'S OWN TESTS, not an outside judge. Each says what the
 // document named in the source file it tests says. The ones about the DMA say
@@ -11,14 +12,17 @@ mod:parts;
 use "../../.nitpick/lib/nio.npk".*;
 use "../../src/bus.npk".{Bus};
 use "../../src/cartridge.npk".*;
-use "../../src/clock.npk".{SECOND};
+use "../../src/clock.npk".{SECOND, clock_advance, clock_running};
 use "../../src/cpu.npk".*;
 use "../../src/joypad.npk".*;
 use "../../src/machine.npk".*;
 use "../../src/pixels.npk".{WIDTH};
 use "../../src/ppu.npk".*;
+use "../../src/save.npk".*;
 use "../../src/serial.npk".{serial_take};
+use "../../run/keyboard.npk".*;
 use "../../run/keys.npk".*;
+use "../../run/pace.npk".*;
 use "../../run/verdict.npk".*;
 use "../tally.npk".*;
 
@@ -774,6 +778,254 @@ func:verdicts = NIL(Tally->:t, NioW->:out) {
     pass NIL;
 };
 
+// --- what the battery keeps ----------------------------------------------------------------------------------------------
+
+// A cartridge like that of `machine`, but not in one.
+func:board = Cartridge(uint8:kind, uint8:ram) {
+    buffer:rom = raw image(kind, 2i64, ram);
+    pass relay cartridge_from(rom[0i64...2i64 * ROM_BANK]);
+};
+
+func:is_filled = bool(buffer->:b, int64:n, uint8:mask) never fails {
+    for (int64:i in 0i64...n) { if ((<-b)[i] != ((((i *% 37i64 +% 5i64) & 0FFhexi64) =>! uint8) & mask)) { pass false; } }
+    pass true;
+};
+
+// Four bytes of a file as a number.
+func:four = int64(buffer->:file, int64:at) never fails {
+    int64:v = 0i64;
+    for (int64:i in 0i64...4i64) { v = v | (((<-file)[at + i] => int64) << (8i64 * i)); }
+    pass v;
+};
+
+func:saves = NIL(Tally->:t, NioW->:out) {
+    bool:right = true;
+    for (uint8:kind in 0u8..1Ehexu8) {
+        Result<Cartridge>:c = board(kind, 2u8);
+        if (c.is_error) { continue; }
+        bool:has = false;
+        pick (kind) {
+            (3u8, 6u8, 9u8, 0Fhexu8, 10hexu8, 13hexu8, 1Bhexu8, 1Ehexu8) { has = true; },
+            (*) { }
+        }
+        if (c.value.has_battery != has) { right = false; }
+    }
+    relay check(t, out, "a battery is there when the header says so", right);
+
+    // RAM on its own.
+    Cartridge:c = relay board(03hexu8, 3u8);
+    for (int64:i in 0i64...c.ram.len) { c.ram[i] = ((i *% 37i64 +% 5i64) & 0FFhexi64) =>! uint8; }
+    buffer:file = raw save_image(@c, 0i64, 1000i64);
+    relay check(t, out, "a save without a clock is the RAM and nothing else",
+        file.len == 32768i64 && raw is_filled(@file, 32768i64, 0FFhexu8));
+    Cartridge:d = relay board(03hexu8, 3u8);
+    relay save_restore(@d, file[0i64...file.len], 2000i64);
+    relay check(t, out, "and comes back as it was", raw is_filled(@d.ram, 32768i64, 0FFhexu8));
+    bool:refused = true;
+    buffer:longer = buffer_new(32768i64 + 48i64);
+    if (!(save_restore(@d, file[0i64...32767i64], 0i64)).is_error) { refused = false; }
+    if (!(save_restore(@d, longer[0i64...32769i64], 0i64)).is_error) { refused = false; }
+    if (!(save_restore(@d, longer[0i64...longer.len], 0i64)).is_error) { refused = false; }
+    relay check(t, out, "one of another size is refused, a clock's too", refused);
+    relay check(t, out, "and changes nothing", raw is_filled(@d.ram, 32768i64, 0FFhexu8));
+    Cartridge:two = relay board(06hexu8, 0u8);
+    relay save_restore(@two, file[0i64...512i64], 0i64);
+    relay check(t, out, "the MBC2's RAM gets four bits from it", raw is_filled(@two.ram, 512i64, 0Fhexu8));
+
+    // Whether there's something new to keep.
+    Machine:m = relay machine(10hexu8, 4i64, 3u8);
+    drop put(@m, 0A000hexu16, 1u8);
+    relay check(t, out, "a write to closed RAM is nothing new", !m.cart.changed);
+    drop put(@m, 0000hexu16, 0Ahexu8);
+    drop put(@m, 0A000hexu16, 0u8);
+    relay check(t, out, "nor is writing what's there already", !m.cart.changed);
+    drop put(@m, 0A000hexu16, 1u8);
+    relay check(t, out, "another value is", m.cart.changed);
+    m.cart.changed = false;
+    drop clock_put(@m, 08hexu8, 0u8);
+    relay check(t, out, "and so is any write to the clock", m.cart.changed);
+
+    // The clock's part, byte for byte.
+    drop set(@m, 1u8, 2u8, 3u8, 4u8, 0C1hexu8);
+    drop latch(@m);
+    drop set(@m, 11u8, 12u8, 13u8, 14u8, 1u8);
+    drop later(@m, 9i64);
+    buffer:whole = raw save_image(@m.cart, m.cycles, 0123456789ABhexi64);
+    int64[12]:wanted = [20i64, 12i64, 13i64, 14i64, 1i64, 1i64, 2i64, 3i64, 4i64, 0C1hexi64, 456789ABhexi64, 0123hexi64];
+    right = whole.len == 32816i64;
+    for (int64:i in 0i64...12i64) { if (right && raw four(@whole, 32768i64 + 4i64 * i) != wanted[i]) { right = false; } }
+    relay check(t, out, "the clock's registers as they are now, those latched, and the time", right);
+
+    // And back, with nothing but that.
+    Machine:n = relay machine(10hexu8, 4i64, 3u8);
+    relay save_restore(@n.cart, whole[0i64...whole.len], 0123456789ABhexi64);
+    drop put(@n, 0000hexu16, 0Ahexu8);
+    relay check(t, out, "what was latched comes back", raw reads(@n, 1u8, 2u8, 3u8, 4u8, 0C1hexu8));
+    drop later(@n, 1i64);
+    drop latch(@n);
+    relay check(t, out, "and the clock goes on from where it was", raw reads(@n, 21u8, 12u8, 13u8, 14u8, 1u8));
+    Machine:o = relay machine(10hexu8, 4i64, 3u8);
+    relay save_restore(@o.cart, whole[0i64...whole.len], 0123456789ABhexi64 + 3600i64);
+    drop put(@o, 0000hexu16, 0Ahexu8);
+    drop latch(@o);
+    relay check(t, out, "with the time that has gone by since", raw reads(@o, 20u8, 12u8, 14u8, 14u8, 1u8));
+    Machine:q = relay machine(10hexu8, 4i64, 3u8);
+    relay save_restore(@q.cart, whole[0i64...whole.len - 4i64], 456789ABhexi64 + 60i64);
+    drop put(@q, 0000hexu16, 0Ahexu8);
+    drop latch(@q);
+    relay check(t, out, "which can be four bytes", raw reads(@q, 20u8, 13u8, 13u8, 14u8, 1u8));
+    refused = true;
+    for (int64:more in 0i64..60i64) {
+        buffer:some = buffer_new(32768i64 + more);
+        Machine:u = relay machine(10hexu8, 4i64, 3u8);
+        bool:fits = more == 0i64 || more == 44i64 || more == 48i64;
+        if ((save_restore(@u.cart, some[0i64...some.len], 0i64)).is_error == fits) { refused = false; }
+    }
+    relay check(t, out, "a clock's part is 44 or 48 bytes, or not there", refused);
+    for (int64:i in 0i64...8i64) { whole[32808i64 + i] = 0u8; }
+    Machine:v = relay machine(10hexu8, 4i64, 3u8);
+    relay save_restore(@v.cart, whole[0i64...whole.len], 1000i64);
+    drop put(@v, 0000hexu16, 0Ahexu8);
+    drop latch(@v);
+    relay check(t, out, "a save that doesn't know its time leaves the clock where it was",
+        raw reads(@v, 20u8, 12u8, 13u8, 14u8, 1u8));
+    for (int64:i in 32768i64...whole.len) { whole[i] = 0FFhexu8; }
+    Machine:r = relay machine(10hexu8, 4i64, 3u8);
+    relay save_restore(@r.cart, whole[0i64...whole.len], 1000i64);
+    drop put(@r, 0000hexu16, 0Ahexu8);
+    bool:latched = raw reads(@r, 3Fhexu8, 3Fhexu8, 1Fhexu8, 0FFhexu8, 0C1hexu8);
+    drop latch(@r);
+    relay check(t, out, "a spoilt one can't give a register bits it doesn't have",
+        latched && raw reads(@r, 3Fhexu8, 3Fhexu8, 1Fhexu8, 0FFhexu8, 0C1hexu8));
+
+    // The quick way against the slow one, which the tests above and rtc3test have judged.
+    right = true;
+    uint64:dice = 1u64;
+    for (int64:i in 0i64...200i64) {
+        dice = dice *% 6364136223846793005u64 +% 1442695040888963407u64;
+        uint64:a = dice >> 20u64;
+        dice = dice *% 6364136223846793005u64 +% 1442695040888963407u64;
+        int64:seconds = ((dice >> 40u64) % 400000u64) =>! int64;
+        Machine:x = relay machine(10hexu8, 4i64, 3u8);
+        drop put(@x, 0000hexu16, 0Ahexu8);
+        drop set(@x, (a & 0FFhexu64) =>! uint8, ((a >> 8u64) & 0FFhexu64) =>! uint8, ((a >> 16u64) & 0FFhexu64) =>! uint8,
+            0FEhexu8 | (((a >> 24u64) & 0FFhexu64) =>! uint8), ((a >> 32u64) & 0C1hexu64) =>! uint8);
+        Machine:y = relay machine(10hexu8, 4i64, 3u8);
+        y.cart.clock = x.cart.clock;
+        y.cycles = x.cycles;
+        drop later(@x, seconds);
+        drop clock_advance(@y.cart.clock, seconds);
+        uint8[5]:slow = raw clock_running(@x.cart.clock, x.cycles);
+        uint8[5]:quick = raw clock_running(@y.cart.clock, y.cycles);
+        for (int64:k in 0i64...5i64) { if (slow[k] != quick[k]) { right = false; } }
+    }
+    relay check(t, out, "200 clocks moved on by up to four days, as if second by second", right);
+    drop set(@m, 0u8, 0u8, 0u8, 0u8, 0u8);
+    drop clock_advance(@m.cart.clock, 86400i64 * 100000i64 + 5i64);
+    drop latch(@m);
+    relay check(t, out, "and 274 years at once", raw reads(@m, 5u8, 0u8, 0u8, 0A0hexu8, 80hexu8));
+    drop set(@m, 1u8, 0u8, 0u8, 0u8, 0u8);
+    drop clock_advance(@m.cart.clock, -100000i64);
+    drop latch(@m);
+    relay check(t, out, "but never back", raw reads(@m, 1u8, 0u8, 0u8, 0u8, 0u8));
+    // Two seconds bring 62 round to 0, so a day later it's a second short of midnight.
+    drop set(@m, 62u8, 0u8, 0u8, 0u8, 0u8);
+    drop clock_advance(@m.cart.clock, 86401i64);
+    drop latch(@m);
+    relay check(t, out, "a day from a second past 59 is short of a day", raw reads(@m, 59u8, 59u8, 23u8, 0u8, 0u8));
+    pass NIL;
+};
+
+// --- the keyboard and the pace -------------------------------------------------------------------------------------------------
+
+func:keyboards = NIL(Tally->:t, NioW->:out) {
+    Keyboard:k = raw keyboard_new();
+    uint32[12]:symbols = [0FF53hexu32, 0FF51hexu32, 0FF52hexu32, 0FF54hexu32, 78hexu32, 7Ahexu32, 0FF08hexu32,
+        0FF0Dhexu32, 0FFE2hexu32, 0FF8Dhexu32, 1008FF11hexu32, 41hexu32];
+    uint8[12]:buttons = [RIGHT, LEFT, UP, DOWN, A, B, SELECT, START, SELECT, START, 0u8, 0u8];
+    for (int64:i in 0i64...12i64) { drop keyboard_learn(@k, (100i64 + i) =>! uint8, 0i64, symbols[i]); }
+    drop keyboard_learn(@k, 255u8, 0i64, 0FF1Bhexu32);
+    drop keyboard_learn(@k, 0u8, 0i64, 70hexu32);
+    drop keyboard_learn(@k, 8u8, 0i64, 0FFC9hexu32);
+
+    bool:right = raw keyboard_look(@k) == 0u8;
+    for (int64:i in 0i64...12i64) {
+        uint8:key = (100i64 + i) =>! uint8;
+        if (raw keyboard_press(@k, key) != Command.Nothing) { right = false; }
+        if (raw keyboard_look(@k) != buttons[i] || raw keyboard_look(@k) != buttons[i]) { right = false; }
+        drop keyboard_release(@k, key);
+        if (raw keyboard_look(@k) != 0u8) { right = false; }
+    }
+    relay check(t, out, "each key holds its button until it's let go", right);
+    right = raw keyboard_press(@k, 255u8) == Command.Quit && raw keyboard_press(@k, 0u8) == Command.Pause
+        && raw keyboard_press(@k, 8u8) == Command.Picture;
+    relay check(t, out, "three keys are for the player itself", right);
+    relay check(t, out, "and say so once", raw keyboard_press(@k, 0u8) == Command.Nothing && raw keyboard_look(@k) == 0u8);
+
+    discard(raw keyboard_press(@k, 104u8));
+    drop keyboard_release(@k, 104u8);
+    relay check(t, out, "a tap between two looks is seen once", raw keyboard_look(@k) == A && raw keyboard_look(@k) == 0u8);
+    discard(raw keyboard_press(@k, 107u8));
+    discard(raw keyboard_press(@k, 109u8));
+    drop keyboard_release(@k, 107u8);
+    discard(raw keyboard_look(@k));
+    relay check(t, out, "of two keys for one button, either holds it", raw keyboard_look(@k) == START);
+    discard(raw keyboard_press(@k, 100u8));
+    drop keyboard_let_go(@k);
+    discard(raw keyboard_look(@k));
+    relay check(t, out, "without the keyboard, nothing is held", raw keyboard_look(@k) == 0u8);
+
+    discard(raw keyboard_press(@k, 100u8));
+    discard(raw keyboard_press(@k, 101u8));
+    discard(raw keyboard_press(@k, 103u8));
+    discard(raw keyboard_press(@k, 102u8));
+    relay check(t, out, "of opposite sides, the last pressed", raw keyboard_look(@k) == (LEFT | UP));
+    drop keyboard_release(@k, 101u8);
+    drop keyboard_release(@k, 102u8);
+    relay check(t, out, "and then the other again", raw keyboard_look(@k) == (RIGHT | DOWN));
+
+    // Three keys with two symbols each: z and y, y and z, F12 and x.
+    Keyboard:two = raw keyboard_new();
+    drop keyboard_learn(@two, 52u8, 0i64, 7Ahexu32);
+    drop keyboard_learn(@two, 29u8, 0i64, 79hexu32);
+    drop keyboard_learn(@two, 96u8, 0i64, 0FFC9hexu32);
+    drop keyboard_learn(@two, 52u8, 1i64, 79hexu32);
+    drop keyboard_learn(@two, 29u8, 1i64, 7Ahexu32);
+    drop keyboard_learn(@two, 96u8, 1i64, 78hexu32);
+    drop keyboard_learn(@two, 53u8, 2i64, 78hexu32);
+    drop keyboard_learn(@two, 52u8, 2i64, 0FF1Bhexu32);
+    drop keyboard_learn(@two, 9u8, 3i64, 0FF1Bhexu32);
+    discard(raw keyboard_press(@two, 29u8));
+    relay check(t, out, "a symbol belongs to the keys that have it earliest", raw keyboard_look(@two) == 0u8);
+    right = raw keyboard_press(@two, 52u8) == Command.Nothing && raw keyboard_press(@two, 96u8) == Command.Picture
+        && raw keyboard_look(@two) == B;
+    relay check(t, out, "and a key does what the first of its symbols says", right);
+    right = raw keyboard_press(@two, 53u8) == Command.Nothing && raw keyboard_look(@two) == (A | B)
+        && raw keyboard_press(@two, 9u8) == Command.Quit;
+    relay check(t, out, "and a symbol that's only in a later place still counts", right);
+    pass NIL;
+};
+
+func:paces = NIL(Tally->:t, NioW->:out) {
+    Pace:p = raw pace_from(1000i64, 5000000000i64);
+    relay check(t, out, "a second of M-cycles is due in a second", raw pace_due(@p, 1000i64 + 1048576i64) == 6000000000i64);
+    bool:right = true;
+    p = raw pace_from(1000i64, 5000000000i64);
+    int64:cycles = 1000i64;
+    // An hour of frames, each of which must be due when it would be from the start.
+    for (int64:i in 1i64..215000i64) {
+        cycles = cycles + 17556i64;
+        int64:made = cycles - 1000i64;
+        if (raw pace_due(@p, cycles) != 5000000000i64 + (made * 1953125i64) / 2048i64) { right = false; }
+    }
+    relay check(t, out, "and an hour's frames each at their own time", right);
+    int64:due = raw pace_due(@p, cycles);
+    relay check(t, out, "a tenth of a second late can be made up for", !(raw pace_lost(@p, cycles, due + 100000000i64)));
+    relay check(t, out, "more than that can't", raw pace_lost(@p, cycles, due + 100000001i64));
+    relay check(t, out, "early isn't late", !(raw pace_lost(@p, cycles, 0i64)));
+    pass NIL;
+};
+
 func:everything = NIL(Tally->:t, NioW->:out) {
     relay mbc3(t, out);
     relay mbc5(t, out);
@@ -793,6 +1045,9 @@ func:everything = NIL(Tally->:t, NioW->:out) {
     relay strains(t, out);
     relay scripts(t, out);
     relay verdicts(t, out);
+    relay saves(t, out);
+    relay keyboards(t, out);
+    relay paces(t, out);
     pass relay total(t, out, "the machine's own");
 };
 
@@ -808,7 +1063,7 @@ func:failsafe = int32(Error:e) {
     pick (e) {
         (CannotPrint)        { exit 10i32; },
         (CannotLoad)         { exit 11i32; },
-        (cartridge.CartridgeTooShort, cartridge.CartridgeTooLong, cartridge.CartridgeUnknown) { exit 12i32; },
+        (cartridge.CartridgeTooShort, cartridge.CartridgeTooLong, cartridge.CartridgeUnknown, save.SaveWrongSize) { exit 12i32; },
         (IntOverflow)        { exit 20i32; },
         (OutOfBounds)        { exit 21i32; },
         (ShiftRange)         { exit 22i32; },

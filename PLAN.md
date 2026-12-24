@@ -1,6 +1,6 @@
 # Plan
 
-The DMG first, headless: no window and no sound until the core passes its tests. Whoever holds the write turn (see the [README](README.md)) works on the next part. A part is done when its gate passes on a clean build, and the results go in this file. Management reviews the whole at the end.
+The DMG first, and headless until the core passed its tests, which it did with part 4. Whoever holds the write turn (see the [README](README.md)) works on the next part. A part is done when its gate passes on a clean build, and the results go in this file. Management reviews the whole at the end.
 
 | # | Part | What it covers | Its gate |
 |---|---|---|---|
@@ -9,7 +9,8 @@ The DMG first, headless: no window and no sound until the core passes its tests.
 | 3 | Timers, interrupts, DMA | DIV and TIMA timing, the interrupt controller, the joypad register, OAM DMA. The CPU's side of it (taking an interrupt, HALT and its bug, EI, STOP) came with part 1 and is judged here | Blargg's `instr_timing`, `mem_timing` and `halt_bug`; [mooneye](https://github.com/Gekkio/mooneye-test-suite) acceptance (timer, interrupts, oam_dma), graded by its register signature |
 | 4 | Graphics (PPU) | modes and their timing, background, window and sprites, STAT and LY, rendering to a framebuffer, and OAM corruption | the 33 test ROMs that parts 2 and 3 left waiting for a screen, Blargg's `oam_bug`, rtc3test, [dmg-acid2](https://github.com/mattcurrie/dmg-acid2) and the Mealybug Tearoom tests, comparing frames with reference images |
 | 5 | Runner and harness | a headless command line, per-instruction trace logs, the scripts that fetch the test ROMs at pinned versions and run every gate. These came with parts 2 and 3; scripted buttons, pictures of a frame and comparing them came with part 4 | the gates above, run in one command |
-| 6 | Later | sound (the APU), a display front end, perhaps the Game Boy Color | to be set when we get there |
+| 6a | Window and saves | a program to play in on Linux: a window, the keyboard, a Game Boy's speed, and what a cartridge's battery keeps | on a virtual display with nobody there: the picture in the window compared with the frame, every key, the speed, and saves cut off at each step |
+| 6b | Sound | the APU, and playing it | mooneye's `boot_hwio`, Blargg's `dmg_sound`, and more to be set |
 | 7 | Our own ROMs | in [roms/](roms/), one so far. A small original program or game for the DMG from each team member who wants to make one, so nitdmg has something of its own to run and ship with | each runs the same on nitdmg as on an established emulator |
 
 Part 1 needs nothing else, so it comes first. Part 5's harness grows along with each part.
@@ -97,7 +98,7 @@ Nothing that can be judged without a screen is known to fail.
 | Blargg's `oam_bug` | passes, all eight of its tests |
 | rtc3test: the MBC3's clock, with buttons pressed by script | all three of its sets pass, and every time it measures is exact |
 | Every ROM from parts 2 and 3, again | 65 of 65, and the 7 for other models still fail |
-| mooneye's `boot_hwio` | **waits for part 6**: it reads the sound's registers |
+| mooneye's `boot_hwio` | **waits for part 6b**: it reads the sound's registers |
 | Part 1's gate, again | 500,000 of 500,000 |
 | Our own tests | 65 of 65 of the CPU, 142 of 142 of the machine |
 | Run-time checks in `src/` that Z3 proves can't fire | 187 of 187 it can be asked about. 30 more, on an index into a `buffer`, stay in |
@@ -132,4 +133,35 @@ Nothing that can be judged without sound is known to fail.
 - **The dot at which a program starts.** We start on dot 400 of line 153. `boot_hwio` will judge it, once the sound's registers are there: with stand-ins for them it passes from dot 280 to dot 440.
 - **From parts 2 and 3:** the MBC5's RAM switch, what the CPU sees on a bus that OAM DMA has taken, the joypad's interrupt, STOP, and an external serial clock. The MBC3's clock is off this list, thanks to rtc3test.
 
-**What part 6 will find.** `ppu.video.screen` holds the finished frame, a byte a pixel from 0, the lightest, to 3, and `ppu.frames` counts the VBlanks. `machine_hold` takes the buttons. The sound's registers, FF10-FF3F, fall through to "nothing there" in `registers_read` and `registers_write`, and `tick` is where the sound moves on. `mode` in `src/ppu.npk` is what STAT says, which isn't always what the PPU is doing.
+**What the next parts find here.** `ppu.video.screen` holds the finished frame, a byte a pixel from 0, the lightest, to 3, and `ppu.frames` counts the VBlanks. `machine_hold` takes the buttons. The sound's registers, FF10-FF3F, fall through to "nothing there" in `registers_read` and `registers_write`, and `tick` is where the sound moves on. `mode` in `src/ppu.npk` is what STAT says, which isn't always what the PPU is doing.
+
+### Part 6a, the window and saves: done, 2026-12-24
+
+| Gate | Result |
+|---|---|
+| dmg-acid2 in a window at 2, 3 and 5 times its size, against its reference picture | 0 pixels differ |
+| A frame of a running game in the window, against the frame the emulator drew | 0 pixels differ |
+| Ten keys down and up, two and three together, opposite sides of the cross, a key held for a second, two taps far quicker than a frame, and another window taking the keyboard | each of the 44 changes arrives, in order, and nothing else does |
+| Ten thousand events in one go while the player isn't looking, and a keyboard with an American and a German layout | it still listens, and the first layout counts |
+| Ten seconds of a Game Boy's time, with the whole picture moving | takes ten seconds to within 1 in 200: 10.00. All 597 frames are shown |
+| Saves: across runs, on Ctrl-C, `kill`, the terminal closing, a crash, the display going away and the display hanging, a full disk, a folder that can't be written, and files that aren't this cartridge's | 47 of 47 checks pass |
+| A save cut off in each of the five system calls that write it, by a kill and by a full disk | the file is whole each time, and it's the old one until the last step |
+| Carbon Core, from its first sector to the end, by three scripts of buttons | the screens are those of the runs compared with SameBoy, see [roms/README.md](roms/README.md) |
+| Every test ROM and every earlier test, again | the same as in part 4 |
+| Our own tests of the save's bytes, the clock, the keyboard and the pace | 38 more, 180 in all |
+| Run-time checks that Z3 proves can't fire: `src/`, and the player's keyboard, pace and system calls | 272 of 272 it can be asked about. 32 more, on an index into a `buffer`, stay in |
+| Deliberate faults the tests catch | 314 of 314: 48 in the CPU, 188 in the rest of the machine, the keyboard and the pace, and 78 in the window and the saves |
+| Speed | the whole player takes about 7% of one core of a 2.3 GHz Xeon in the cloud, so it could run about 14 times as fast as it does |
+
+**How it's done.** The player speaks the X11 protocol itself, over a socket. That took nine system calls that Nitpick has no word for, and it can't check what's handed to one. They're all in [run/linux.npk](run/linux.npk), each with an array of the size its manual gives. The rest is ordinary Nitpick, with every index checked. A frame goes out as rectangles, about 8 KB for one of a scrolling game, where its pixels would be 1.8 MB.
+
+**The checks that stay in.** The code that takes messages apart, `run/x11.npk` and `run/window.npk`, isn't in the proofs: its lengths come from another program, and Z3 can't know them. If one is wrong, a check stops the player. That loses what the game saved in the last second, or ten if it never rests, and never the file.
+
+**What only a person at a desktop can judge:**
+
+- **A real display.** Everything here ran on Xvfb, a display in memory, some of it with the window manager openbox. A real graphics card, a compositor, and a Wayland desktop's Xwayland haven't been tried.
+- **How it feels:** the time from a key to the screen, and whether motion is smooth. A Game Boy makes 59.73 frames a second and most screens show 60, so about every four seconds a frame is shown twice.
+- **A power cut.** The save is on the disk before it takes the old one's place, by the kernel's word. No test here pulls the plug.
+- **Other keyboards.** The keys go by their symbols, so on a German keyboard B is where the Z is, in the top row.
+
+**What sound will find.** `run/pace.npk` says when a frame is due, and `play` in `run/play.npk` asks it once a frame. With sound, the sound card's clock takes that place. `tick` in `src/machine.npk` is where the sound's own registers move on.

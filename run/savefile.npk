@@ -1,0 +1,131 @@
+// The file a cartridge's save is kept in, beside the ROM: `game.gb` has `game.sav`.
+//
+// A SAVE IS NEVER HALF WRITTEN. The new one goes to a file of its own, `game.sav.new`, and
+// on to the disk. Only then does it take the old one's name, which happens in one step. So
+// whatever ends the program, or the computer, at whatever moment, `game.sav` is the old save
+// or the new one, whole.
+//
+// IT'S WRITTEN WHILE THE GAME IS ON, not only at the end, so a crash costs little. That's
+// done once the game has left its RAM alone for a second, which is when it has finished
+// saving, or after ten seconds for a game that never leaves it alone.
+//
+// What can't be read, or isn't this cartridge's, is left as it is, and the game doesn't
+// start: it would write over it.
+
+mod:savefile;
+
+use "../src/cartridge.npk".*;
+use "../src/machine.npk".*;
+use "../src/save.npk".*;
+use "./linux.npk".*;
+
+pub error:SaveUnreadable;
+pub error:SaveInUse;            // another nitdmg is playing this cartridge
+
+// In frames, or what passes for one while the screen is off.
+fixed int64:QUIET = 60i64;
+fixed int64:LONG = 600i64;
+
+pub struct:SaveFile = {
+    bool:kept;                  // false when the cartridge has no battery, and there's nothing to do
+    string:path;
+    string:folder;
+    OwnedFd:rom;                // held so that nobody else plays it
+    bool:waiting;               // there's something to write
+    int64:quiet;                // frames since the game last changed it
+    int64:since;                // frames since it was first changed, or last tried
+    bool:failing;               // the last try to write it went wrong
+};
+
+// The path up to the last `/` and with it, and the path without its `.gb` or the like.
+func:folder_of = string(string:path) {
+    int64:n = path.len;
+    while (n > 0i64 && path.ptr[n - 1i64] != 47u8) decreases n { n = n - 1i64; }
+    if (n == 0i64) { pass "./"; }
+    pass relay string_slice(path, 0i64, n);
+};
+pub func:path_beside = string(string:rom, string:ending) {
+    int64:start = (relay folder_of(rom)).len;
+    int64:n = rom.len;
+    while (n > start && rom.ptr[n - 1i64] != 46u8) decreases n { n = n - 1i64; }
+    // No `.`, or a name that begins with its only one, has no ending to lose.
+    if (n <= start + 1i64) { pass rom + ending; }
+    pass (relay string_slice(rom, 0i64, n - 1i64)) + ending;
+};
+
+func:opened = OwnedFd(string:path, oflags:how) {
+    fmode:mode = ((S_IRUSR | S_IWUSR) | S_IRGRP) | S_IROTH;
+    pass own_fd(relay open(relay to_cstring(path), ((how | O_CLOEXEC) => int32) => int64, (mode => int32) => int64));
+};
+
+// Brings back the save of a cartridge that hasn't run yet, if it has one.
+pub func:save_begin = SaveFile(string:rom, Cartridge->:c) {
+    bool:kept = c.has_battery && (c.ram.len != 0i64 || c.has_clock);
+    OwnedFd:file = relay opened(rom, O_RDONLY);
+    string:path = relay path_beside(rom, ".sav");
+    if (kept) {
+        // Some network disks can't do this. Better to play without it than not at all.
+        if (!(take(@file) ?| true)) { fail SaveInUse; }
+        Result<string>:old_one = read_file(relay to_cstring(path));
+        if (!old_one.is_error) { relay save_restore(c, string_bytes(old_one.value), relay wall_clock()); }
+        else if (old_one.err != NotFound) { fail SaveUnreadable; }
+    }
+    pass SaveFile{
+        kept: kept, path: move(path), folder: relay folder_of(rom), rom: move(file),
+        waiting: false, quiet: 0i64, since: 0i64, failing: false
+    };
+};
+
+func:write_whole = NIL(SaveFile->:f, fixed uint8[]:image) {
+    string:fresh = f.path + ".new";
+    OwnedFd:file = relay opened(fresh, (O_WRONLY | O_CREAT) | O_TRUNC);
+    int64:sent = 0i64;
+    while (sent < image.len) unbounded {            // until it's all written, or can't be
+        fixed uint8[]:rest = image[sent...image.len];
+        Result<int64>:n = write(file.value, rest.ptr, rest.len);
+        if (!n.is_error) { sent = sent + n.value; }
+        else if (n.err != Interrupted) { fail n.err; }
+    }
+    relay to_disk(@file);
+    relay close(release_fd(move(file)));
+    relay rename_over(fresh, f.path);
+    // The save is in place now. The new name is on the disk once the folder is, and where a
+    // folder can't be written out like that, the kernel does it in its own time.
+    Result<OwnedFd>:folder = opened(f.folder, O_RDONLY | O_DIRECTORY);
+    if (!folder.is_error) {
+        OwnedFd:list = move(folder.value);
+        to_disk(@list) ?| NIL;
+    }
+    pass NIL;
+};
+
+// Writes the save now. What went wrong is tried again later, and `failing` says so.
+pub func:save_now = NIL(SaveFile->:f, Machine->:m) never fails {
+    buffer:image = raw save_image(@m.cart, m.cycles, wall_clock() ?| 0i64);
+    m.cart.changed = false;
+    Result<NIL>:r = write_whole(f, image[0i64...image.len]);
+    f.failing = r.is_error;
+    f.waiting = r.is_error;
+    f.since = 0i64;
+    pass NIL;
+};
+
+// Once a frame: is it time to write?
+pub func:save_look = NIL(SaveFile->:f, Machine->:m) never fails {
+    if (!f.kept) { pass NIL; }
+    f.quiet = f.quiet +% 1i64;
+    f.since = f.since +% 1i64;
+    if (m.cart.changed) {
+        m.cart.changed = false;
+        f.quiet = 0i64;
+        if (!f.waiting) { f.waiting = true; f.since = 0i64; }
+    }
+    if (f.waiting && ((f.quiet >= QUIET && !f.failing) || f.since >= LONG)) { drop save_now(f, m); }
+    pass NIL;
+};
+
+// When the game stops, for good or for a while. A clock is always written, with the time.
+pub func:save_rest = NIL(SaveFile->:f, Machine->:m) never fails {
+    if (f.kept && (f.waiting || m.cart.changed || m.cart.has_clock)) { drop save_now(f, m); }
+    pass NIL;
+};

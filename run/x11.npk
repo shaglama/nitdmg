@@ -1,0 +1,340 @@
+// The X11 protocol, as far as a window with a picture and a keyboard needs it.
+//
+// X is a program that has the screen and the keys. Others connect to it, send it requests
+// and read what comes back: replies to those that ask something, errors, and events. It
+// all goes through one socket, which is why a window can be written in Nitpick alone. A
+// Wayland desktop runs an X server too, for programs like this one.
+//
+// NOTHING HERE TRUSTS A LENGTH IT WAS SENT. What comes in is read through `x_byte`, whose
+// index is checked, and a message that says it's longer than any we asked for ends the
+// connection.
+//
+// From the "X Window System Protocol", version 11, and its appendix B for the bytes.
+
+mod:x11;
+
+use "../.nitpick/lib/nstr.npk".{nstr_starts_with};
+use "./linux.npk".*;
+
+pub error:DisplayUnknown;       // there's no DISPLAY, or it names one on another computer
+pub error:DisplayAbsent;        // nothing answers there
+pub error:DisplayRefused;       // it answered no
+pub error:DisplayGone;          // it was there, and has gone
+pub error:DisplayConfused;      // an answer that makes no sense, or an error
+pub error:StopAsked;            // somebody asked this program to stop while it waited
+
+fixed int64:LARGEST_REQUEST = 262140i64;        // in bytes, which the length's 16 bits allow
+fixed int64:ROOM = 262148i64;                   // and the longest answer to a connection
+fixed int64:PATIENCE = 10000000000i64;          // for an answer, in nanoseconds
+
+pub struct:X = {
+    OwnedFd:socket;
+    OwnedFd:stops;              // readable once somebody asks us to stop
+
+    buffer:out;                 // requests not sent yet
+    int64:used;
+    int64:start;                // where in `out` the last one begins
+    int64:largest;              // the longest request the server takes, in bytes
+
+    buffer:came;                // what has come and isn't dealt with
+    int64:from;
+    int64:to;
+
+    uint32:next_id;             // for the next thing we make
+    uint32:root;                // the screen's own window
+    uint32:colours;             // its colour map
+    uint32:black;
+    int64:width;                // in pixels
+    int64:height;
+    uint8:depth;
+    uint8:first_key;
+    uint8:last_key;
+};
+
+// --- what comes in --------------------------------------------------------------------------
+
+// These read the message at hand, at an offset from its start.
+pub func:x_byte = uint8(X->:x, int64:at) never fails { pass x.came[x.from +% at]; };
+pub func:x_16 = int64(X->:x, int64:at) never fails {
+    pass (raw x_byte(x, at) => int64) | ((raw x_byte(x, at +% 1i64) => int64) << 8i64);
+};
+pub func:x_32 = uint32(X->:x, int64:at) never fails {
+    pass (raw x_16(x, at) =>! uint32) | ((raw x_16(x, at +% 2i64) =>! uint32) << 16u32);
+};
+
+// Takes what has come, if anything has.
+func:x_receive = NIL(X->:x) {
+    if (x.from != 0i64) {
+        for (int64:i in x.from...x.to) { x.came[i - x.from] = x.came[i]; }
+        x.to = x.to - x.from;
+        x.from = 0i64;
+    }
+    if (x.to >= ROOM) { pass NIL; }
+    uint8[]:free = x.came[x.to...ROOM];
+    Result<int64>:n = read(x.socket.value, free.ptr, free.len);
+    if (n.is_error) {
+        if (n.err == WouldBlock || n.err == Interrupted) { pass NIL; }
+        fail DisplayGone;
+    }
+    x.to = x.to + n.value;
+    pass NIL;
+};
+
+// Waits until something comes, or the monotonic clock says `until`, or for good if that's
+// negative, and takes in what there is.
+pub func:x_wait = NIL(X->:x, int64:until) {
+    Ready:r = relay wait_for(@x.socket, @x.stops, false, until);
+    if (r.second) { fail StopAsked; }
+    if (r.first) { relay x_receive(x); }
+    pass NIL;
+};
+
+// Waits until `n` bytes of this message are here.
+func:x_await = NIL(X->:x, int64:n) {
+    if (n > ROOM) { fail DisplayConfused; }
+    int64:until = mono_now() +% PATIENCE;
+    while (x.to - x.from < n) unbounded {           // until they come, or the time is up
+        if (mono_now() -% until >= 0i64) { fail DisplayAbsent; }
+        relay x_wait(x, until);
+    }
+    pass NIL;
+};
+
+pub func:x_done_with = NIL(X->:x, int64:n) never fails {
+    x.from = is (x.from + n <= x.to) : x.from + n : x.to;
+    pass NIL;
+};
+
+// How long the message at hand is. All are 32 bytes, but for replies and one kind of event,
+// which say how many more words follow.
+func:x_length = int64(X->:x) never fails {
+    uint8:kind = raw x_byte(x, 0i64) & 7Fhexu8;
+    if (kind != 1u8 && kind != 35u8) { pass 32i64; }
+    pass 32i64 + 4i64 * (raw x_32(x, 4i64) => int64);
+};
+
+// Is there a whole message at hand? It takes in no more than has come.
+pub func:x_has_message = bool(X->:x) {
+    if (x.to - x.from < 32i64) { pass false; }
+    if (raw x_length(x) > ROOM) { fail DisplayConfused; }
+    pass x.to - x.from >= raw x_length(x);
+};
+pub func:x_next = NIL(X->:x) never fails { pass raw x_done_with(x, raw x_length(x)); };
+
+// --- what goes out ------------------------------------------------------------------------------
+
+pub func:x_flush = NIL(X->:x) {
+    int64:sent = 0i64;
+    while (sent < x.used) unbounded {               // until it's all gone, or the server is
+        uint8[]:rest = x.out[sent...x.used];
+        Result<int64>:n = write(x.socket.value, rest.ptr, rest.len);
+        if (!n.is_error) { sent = sent + n.value; continue; }
+        if (n.err == Interrupted) { continue; }
+        if (n.err != WouldBlock) { fail DisplayGone; }
+        Ready:r = relay wait_for(@x.socket, @x.stops, true, -1i64);
+        if (r.second) { fail StopAsked; }
+    }
+    x.used = 0i64;
+    pass NIL;
+};
+
+pub func:x_put_8 = NIL(X->:x, uint8:v) never fails {
+    x.out[x.used] = v;
+    x.used = x.used + 1i64;
+    pass NIL;
+};
+pub func:x_put_16 = NIL(X->:x, int64:v) never fails {
+    drop x_put_8(x, (v & 0FFhexi64) =>! uint8);
+    pass raw x_put_8(x, ((v >> 8i64) & 0FFhexi64) =>! uint8);
+};
+pub func:x_put_32 = NIL(X->:x, uint32:v) never fails {
+    drop x_put_16(x, (v & 0FFFFhexu32) => int64);
+    pass raw x_put_16(x, (v >> 16u32) => int64);
+};
+pub func:x_put_text = NIL(X->:x, string:s) never fails {
+    for (int64:i in 0i64...s.len) { drop x_put_8(x, s.ptr[i]); }
+    pass raw x_put_padding(x);
+};
+// Everything in a request ends on a multiple of four bytes.
+func:x_put_padding = NIL(X->:x) never fails {
+    for (int64:i in 0i64...3i64) { if (((x.used - x.start) & 3i64) != 0i64) { drop x_put_8(x, 0u8); } }
+    pass NIL;
+};
+
+// Begins a request that takes at most `bytes`: its number, the byte that goes beside it, and
+// a place for its length, which `x_end` fills in.
+pub func:x_begin = NIL(X->:x, uint8:request, uint8:beside, int64:bytes) {
+    if (x.used + bytes > x.out.len) { relay x_flush(x); }
+    x.start = x.used;
+    drop x_put_8(x, request);
+    drop x_put_8(x, beside);
+    drop x_put_16(x, 0i64);
+    pass NIL;
+};
+pub func:x_end = NIL(X->:x) never fails {
+    int64:words = (x.used - x.start) / 4i64;
+    x.out[x.start + 2i64] = (words & 0FFhexi64) =>! uint8;
+    x.out[x.start + 3i64] = ((words >> 8i64) & 0FFhexi64) =>! uint8;
+    pass NIL;
+};
+
+// Sends what there is and waits for the reply to the last request, the only one that has
+// one. It stays at hand until `x_next`. This is for the time before there's a window, so an
+// event that comes first is nothing we'd miss.
+pub func:x_ask = NIL(X->:x) {
+    relay x_flush(x);
+    while (true) unbounded {                        // until it comes, or `x_await` gives up
+        relay x_await(x, 32i64);
+        relay x_await(x, raw x_length(x));
+        uint8:kind = raw x_byte(x, 0i64);
+        if (kind == 0u8) { fail DisplayConfused; }
+        if (kind == 1u8) { pass NIL; }
+        drop x_next(x);
+    }
+};
+
+pub func:x_new_id = uint32(X->:x) never fails {
+    x.next_id = x.next_id +% 1u32;
+    pass x.next_id;
+};
+
+// The server's number for a name.
+pub func:x_atom = uint32(X->:x, string:name) {
+    relay x_begin(x, 16u8, 0u8, 12i64 + name.len);          // InternAtom
+    drop x_put_16(x, name.len);
+    drop x_put_16(x, 0i64);
+    drop x_put_text(x, name);
+    drop x_end(x);
+    relay x_ask(x);
+    uint32:atom = raw x_32(x, 8i64);
+    drop x_next(x);
+    pass atom;
+};
+
+// --- where the display is, and the key to it --------------------------------------------------------
+
+func:variable = string(string:name) {
+    string:prefix = name + "=";
+    cstring[]:all = environ();
+    for (int64:i in 0i64...all.len) {
+        string:one = string_from_bytes(all[i].ptr, all[i].len);
+        if (raw nstr_starts_with(one, prefix)) { pass relay string_slice(one, prefix.len, one.len); }
+    }
+    pass "";
+};
+
+// The digits of ":0" or "unix:0.0": which of this computer's displays it is.
+func:display_number = string(string:display) {
+    int64:from = 0i64;
+    if (raw nstr_starts_with(display, "unix:")) { from = 4i64; }
+    if (display.len < from + 2i64 || display.ptr[from] != 58u8) { fail DisplayUnknown; }      // a `:`
+    from = from + 1i64;
+    int64:over = from;
+    while (over < display.len && display.ptr[over] >= 48u8 && display.ptr[over] <= 57u8) decreases display.len - over {
+        over = over + 1i64;
+    }
+    if (over == from || (over < display.len && display.ptr[over] != 46u8)) { fail DisplayUnknown; }  // a `.`
+    pass relay string_slice(display, from, over);
+};
+
+// One field of an authority file: two bytes of length, the high one first, and as many bytes.
+struct:Entries = { string:file; int64:at; };
+func:field = string(Entries->:r) {
+    int64:at = r.at;
+    if (at + 2i64 > r.file.len) { fail DisplayConfused; }
+    int64:n = ((r.file.ptr[at] => int64) << 8i64) | (r.file.ptr[at + 1i64] => int64);
+    if (at + 2i64 + n > r.file.len) { fail DisplayConfused; }
+    r.at = at + 2i64 + n;
+    pass relay string_slice(r.file, at + 2i64, at + 2i64 + n);
+};
+
+// The secret a display's owner can read and nobody else, which shows that we're theirs. Each
+// entry of the file has a family, 256 for this computer and 65535 for any, then an address,
+// the display's number, the kind of secret and the secret. Nothing when there's no such
+// file or entry: some servers know their owner another way.
+fixed string:COOKIE = "MIT-MAGIC-COOKIE-1";
+func:cookie = string(string:number) {
+    string:path = relay variable("XAUTHORITY");
+    if (path.len == 0i64) { path = (relay variable("HOME")) + "/.Xauthority"; }
+    Result<string>:file = read_file(relay to_cstring(path));
+    if (file.is_error) { pass ""; }
+    Result<string>:name = read_file(relay to_cstring("/proc/sys/kernel/hostname"));
+    string:host = "";
+    if (!name.is_error) { host = move(name.value); }
+
+    Entries:r = Entries{ file: move(file.value), at: 0i64 };
+    while (r.at + 2i64 <= r.file.len) decreases r.file.len - r.at {
+        uint8:high = r.file.ptr[r.at];
+        uint8:low = r.file.ptr[r.at + 1i64];
+        r.at = r.at + 2i64;
+        string:address = relay field(@r);
+        string:display = relay field(@r);
+        string:kind = relay field(@r);
+        string:secret = relay field(@r);
+        bool:here = high == 1u8 && low == 0u8 && string_equals(address + "\n", host);
+        bool:anywhere = high == 0FFhexu8 && low == 0FFhexu8;
+        if ((here || anywhere) && (display.len == 0i64 || string_equals(display, number)) && string_equals(kind, COOKIE)) {
+            pass secret;
+        }
+    }
+    pass "";
+};
+
+// --- connecting ------------------------------------------------------------------------------------
+
+func:hello = NIL(X->:x, string:secret) never fails {
+    drop x_put_8(x, 6Chexu8);                               // an `l`: the low byte goes first
+    drop x_put_8(x, 0u8);
+    drop x_put_16(x, 11i64);                                // the protocol's version, 11.0
+    drop x_put_16(x, 0i64);
+    drop x_put_16(x, is (secret.len == 0i64) : 0i64 : COOKIE.len);
+    drop x_put_16(x, secret.len);
+    drop x_put_16(x, 0i64);
+    if (secret.len != 0i64) {
+        drop x_put_text(x, COOKIE);
+        drop x_put_text(x, secret);
+    }
+    pass NIL;
+};
+
+pub func:x_connect = X(move OwnedFd:stops) {
+    string:number = relay display_number(relay variable("DISPLAY"));
+    string:secret = cookie(number) ?| "";
+    string:name = "/tmp/.X11-unix/X" + number;
+    Result<OwnedFd>:socket = connect_to(name, false);
+    if (socket.is_error) { socket = connect_to(name, true); }
+    if (socket.is_error) { fail DisplayAbsent; }
+
+    X:x = X{
+        socket: move(socket.value), stops: move(stops),
+        out: buffer_new(ROOM), used: 0i64, start: 0i64, largest: 0i64,
+        came: buffer_new(ROOM), from: 0i64, to: 0i64,
+        next_id: 0u32, root: 0u32, colours: 0u32, black: 0u32, width: 0i64, height: 0i64,
+        depth: 0u8, first_key: 0u8, last_key: 0u8
+    };
+    drop hello(@x, secret);
+    relay x_flush(@x);
+    relay x_await(@x, 8i64);
+    int64:all = 8i64 + 4i64 * raw x_16(@x, 6i64);
+    relay x_await(@x, all);
+    if (raw x_byte(@x, 0i64) != 1u8) { fail DisplayRefused; }
+    // The fixed part, the maker's name, eight bytes for each format of a picture, and then the
+    // first screen, of which 40 bytes are always there.
+    if (all < 40i64) { fail DisplayConfused; }
+    int64:screen = 40i64 + ((raw x_16(@x, 24i64) + 3i64) & ~3i64) + 8i64 * (raw x_byte(@x, 29i64) => int64);
+    if (raw x_byte(@x, 28i64) == 0u8 || screen + 40i64 > all) { fail DisplayConfused; }
+    x.next_id = raw x_32(@x, 12i64);
+    x.largest = 4i64 * raw x_16(@x, 26i64);
+    if (x.largest > LARGEST_REQUEST) { x.largest = LARGEST_REQUEST; }
+    if (x.largest < 16384i64) { fail DisplayConfused; }     // the protocol says it's never less
+    x.first_key = raw x_byte(@x, 34i64);
+    x.last_key = raw x_byte(@x, 35i64);
+    x.root = raw x_32(@x, screen);
+    x.colours = raw x_32(@x, screen + 4i64);
+    x.black = raw x_32(@x, screen + 12i64);
+    x.width = raw x_16(@x, screen + 20i64);
+    x.height = raw x_16(@x, screen + 22i64);
+    x.depth = raw x_byte(@x, screen + 38i64);
+    drop x_done_with(@x, all);
+    pass x;
+};

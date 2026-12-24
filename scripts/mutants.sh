@@ -3,10 +3,11 @@
 # time, and see that a gate fails. A mutant that passes them all is a hole in the
 # tests. Run scripts/test.sh first; it fetches what this needs.
 #
-#   scripts/mutants.sh [cpu|machine [WORD]]
+#   scripts/mutants.sh [cpu|machine|window [WORD]]
 #
 # tests/cpu/mutants.txt goes against the CPU's gates, tests/machine/mutants.txt
-# against the machine's own tests and the test ROMs. Both, unless one is named.
+# against the machine's own tests and the test ROMs, and tests/window/mutants.txt
+# against those of the window. All three, unless one is named.
 # With a WORD, only the lines that have it.
 set -eu
 . "$(dirname "$0")/common.sh"
@@ -19,9 +20,10 @@ if [ "${1:-}" = --one ]; then
     dir=$work/$2-$3
     mkdir -p "$dir/tests"
     cp -R src run scripts "$dir/"
-    cp -R tests/cpu tests/machine tests/roms tests/tally.npk "$dir/tests/"
+    cp -R tests/cpu tests/machine tests/roms tests/window tests/tally.npk "$dir/tests/"
     ln -s "$PWD/tests/vendor" "$dir/tests/vendor"
     ln -s "$(cd .nitpick && pwd)" "$dir/.nitpick"
+    ln -s "$PWD/roms" "$dir/roms"
     line=$(sed -n "$3p" "$list")
     file=${line%% :: *}
     LINE=$line awk '
@@ -51,6 +53,8 @@ if [ "${1:-}" = --one ]; then
     if [ "$2" = cpu ]; then
         try tests/cpu/control "the CPU's own tests" "$dir/build/control"
         try tests/cpu/sst "the test set" "$dir/build/sst" tests/vendor/sm83/v1
+    elif [ "$2" = window ]; then
+        try run/play "the window's tests" "$dir/scripts/window.sh"
     else
         try tests/machine/parts "the machine's own tests" "$dir/build/parts"
         for set in mealybug mooneye blargg rtc3test acid2; do
@@ -66,10 +70,10 @@ fi
 [ -d tests/vendor/sm83/v1 ] && [ -d tests/vendor/mooneye ] || die "run scripts/test.sh first"
 rm -rf build/mutants
 mkdir -p "$work"
-for list in ${1:-cpu machine}; do
+for list in ${1:-cpu machine window}; do
     grep -n ' :: ' "tests/$list/mutants.txt" | grep -v '^[0-9]*:#' | grep -F -e "${2:-}" | cut -d: -f1 | sed "s/^/$list /"
 done > "$work/lines"
-xargs -P "$(nproc)" -n 2 scripts/mutants.sh --one < "$work/lines" | tee "$work/results.txt"
+xargs -r -P "$(nproc)" -n 2 scripts/mutants.sh --one < "$work/lines" | tee "$work/results.txt"
 all=$(wc -l < "$work/lines")
 caught=$(grep -c '^caught' "$work/results.txt" || true)
 say "$caught of $all mutants caught"

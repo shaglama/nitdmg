@@ -43,6 +43,8 @@ pub struct:Cartridge = {
     buffer:ram;                 // empty when there's none
     bool:has_clock;
     Clock:clock;
+    bool:has_battery;           // which keeps the RAM and the clock while it's off
+    bool:changed;               // the battery has something new to keep, since a save cleared this
 
     // the controller's registers
     bool:ram_on;
@@ -61,6 +63,14 @@ pub struct:Cartridge = {
 
 // What byte 0147 says is on the board.
 struct:Board = { Mapper:mapper; bool:ram; bool:clock; };
+
+// The kinds with a battery, which are among those below.
+func:battery = bool(uint8:kind) pure never fails {
+    pick (kind) {
+        (03hex, 06hex, 09hex, 0Fhex, 10hex, 13hex, 1Bhex, 1Ehex) { pass true; },
+        (*) { pass false; }
+    }
+};
 
 func:board = Board(uint8:kind) {
     pick (kind) {
@@ -131,7 +141,8 @@ pub func:cartridge_from = Cartridge(fixed uint8[]:file) {
     buffer:rom = buffer_new(size);
     for (int64:i in 0i64...size) { rom[i] = is (i < file.len) : file[i] : 0FFhexu8; }
 
-    Board:has = relay board(rom[0147hexi64]);
+    uint8:kind = rom[0147hexi64];
+    Board:has = relay board(kind);
     Mapper:mapper = has.mapper;
     if (mapper == Mapper.Mbc1 && raw is_multicart(@rom)) { mapper = Mapper.Mbc1Multicart; }
     int64:ram = is (has.ram) : raw ram_size(rom[0149hexi64]) : 0i64;
@@ -140,6 +151,7 @@ pub func:cartridge_from = Cartridge(fixed uint8[]:file) {
     Cartridge:c = Cartridge{
         mapper: mapper, rom: move(rom), ram: buffer_new(ram),
         has_clock: has.clock, clock: raw clock_new(),
+        has_battery: raw battery(kind), changed: false,
         ram_on: mapper == Mapper.Plain,         // nothing there to switch it off
         bank_low: 1u8, bank_high: 0u8, ram_select: 0u8, advanced: false,
         first: 0i64, second: 0i64, ram_at: 0i64
@@ -261,12 +273,13 @@ pub func:ram_read = uint8(Cartridge->:c, uint16:addr) never fails {
 
 pub func:ram_write = NIL(Cartridge->:c, uint16:addr, uint8:v, int64:now) never fails {
     if (!c.ram_on) { pass NIL; }
-    if (c.mapper == Mapper.Mbc2) { c.ram[(addr & 1FFhexu16) => int64] = v & 0Fhexu8; pass NIL; }
     if (c.mapper == Mapper.Mbc3 && c.ram_select >= 8u8) {
-        if (c.has_clock) { drop clock_write(@c.clock, c.ram_select, v, now); }
+        if (c.has_clock) { drop clock_write(@c.clock, c.ram_select, v, now); c.changed = true; }
         pass NIL;
     }
     int64:at = c.ram_at + ((addr & 1FFFhexu16) => int64);
-    if (at < c.ram.len) { c.ram[at] = v; }
+    uint8:byte = v;
+    if (c.mapper == Mapper.Mbc2) { at = (addr & 1FFhexu16) => int64; byte = v & 0Fhexu8; }
+    if (at < c.ram.len && c.ram[at] != byte) { c.ram[at] = byte; c.changed = true; }
     pass NIL;
 };

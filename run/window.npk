@@ -1,0 +1,395 @@
+// The window: a Game Boy's screen, some whole number of times as large, and its events.
+//
+// THE PICTURE IS SENT AS RECTANGLES. A run of pixels of one shade along a line is one
+// rectangle, already as large as it's shown, and the server fills them in. That's a few
+// kilobytes for a frame, where the pixels themselves would be over a megabyte, and it's the
+// same for every kind of screen. Only the lines that have changed are sent. They go to a
+// pixmap, a picture the server keeps, and from there to the window in one piece, so that
+// nobody sees half a frame.
+//
+// A FRAME IS SENT ONLY WHEN THE LAST ONE HAS BEEN DRAWN. Behind each goes a question that
+// costs nothing to answer, and until the answer comes frames are left out. So a slow
+// display shows fewer of them, and the game keeps its speed.
+
+mod:window;
+
+use "../src/pixels.npk".{WIDTH, HEIGHT};
+use "./keyboard.npk".*;
+use "./x11.npk".*;
+
+pub fixed int64:MOST = 60i64;                   // times as large, at most
+
+// Atoms that have a number from the start.
+fixed uint32:ATOM = 4u32;
+fixed uint32:STRING = 31u32;
+fixed uint32:WM_HINTS = 35u32;
+fixed uint32:WM_NAME = 39u32;
+fixed uint32:WM_NORMAL_HINTS = 40u32;
+fixed uint32:WM_SIZE_HINTS = 41u32;
+fixed uint32:WM_CLASS = 67u32;
+
+pub struct:Window = {
+    X:x;
+    uint32:id;
+    uint32:pixmap;
+    uint32[4]:pens;             // a graphics context for each shade
+    uint32:utf8;                // atoms
+    uint32:net_name;
+    uint32:protocols;
+    uint32:closing;
+
+    int64:width;                // of the window, in the screen's pixels
+    int64:height;
+    int64:scale;
+    buffer:shown;               // the frame in the pixmap
+    bool[144]:changed;          // the lines of it that the pixmap doesn't have yet
+    bool:asked;                 // the server hasn't said yet that it drew the last frame
+    int64:drawn;                // frames sent
+};
+
+// --- requests ----------------------------------------------------------------------------------
+
+func:make_window = NIL(X->:x, uint32:id, int64:width, int64:height) {
+    relay x_begin(x, 1u8, 0u8, 40i64);                      // CreateWindow
+    drop x_put_32(x, id);
+    drop x_put_32(x, x.root);
+    drop x_put_32(x, 0u32);                                 // where: the window manager decides
+    drop x_put_16(x, width);
+    drop x_put_16(x, height);
+    drop x_put_16(x, 0i64);                                 // no border
+    drop x_put_16(x, 1i64);                                 // it has a picture,
+    drop x_put_32(x, 0u32);                                 // of the same kind as the screen's
+    drop x_put_32(x, 802hexu32);                            // its background, and what we want to hear of:
+    drop x_put_32(x, x.black);
+    drop x_put_32(x, 228003hexu32);                         // keys, uncovering, its size and the focus
+    pass raw x_end(x);
+};
+
+func:make_pixmap = NIL(X->:x, uint32:id, int64:width, int64:height) {
+    relay x_begin(x, 53u8, x.depth, 16i64);                 // CreatePixmap
+    drop x_put_32(x, id);
+    drop x_put_32(x, x.root);
+    drop x_put_16(x, width);
+    drop x_put_16(x, height);
+    pass raw x_end(x);
+};
+
+func:make_pen = NIL(X->:x, uint32:id, uint32:colour) {
+    relay x_begin(x, 55u8, 0u8, 24i64);                     // CreateGC
+    drop x_put_32(x, id);
+    drop x_put_32(x, x.root);
+    drop x_put_32(x, 10004hexu32);                          // its colour, and no events
+    drop x_put_32(x, colour);
+    drop x_put_32(x, 0u32);
+    pass raw x_end(x);
+};
+
+// A request that has one thing for its subject and says nothing more.
+func:tell = NIL(X->:x, uint8:request, uint32:about) {
+    relay x_begin(x, request, 0u8, 8i64);
+    drop x_put_32(x, about);
+    pass raw x_end(x);
+};
+
+// The number this screen has for a grey, or the nearest it can show.
+func:grey = uint32(X->:x, int64:level) {
+    relay x_begin(x, 84u8, 0u8, 16i64);                     // AllocColor
+    drop x_put_32(x, x.colours);
+    for (int64:i in 0i64...3i64) { drop x_put_16(x, level * 0101hexi64); }
+    drop x_put_16(x, 0i64);
+    drop x_end(x);
+    relay x_ask(x);
+    uint32:colour = raw x_32(x, 16i64);
+    drop x_next(x);
+    pass colour;
+};
+
+func:set_text = NIL(X->:x, uint32:id, uint32:property, uint32:type_of, string:text) {
+    relay x_begin(x, 18u8, 0u8, 28i64 + text.len);          // ChangeProperty
+    drop x_put_32(x, id);
+    drop x_put_32(x, property);
+    drop x_put_32(x, type_of);
+    drop x_put_32(x, 8u32);
+    drop x_put_32(x, text.len =>! uint32);
+    drop x_put_text(x, text);
+    pass raw x_end(x);
+};
+
+func:set_numbers = NIL(X->:x, uint32:id, uint32:property, uint32:type_of, fixed uint32[]:numbers) {
+    relay x_begin(x, 18u8, 0u8, 24i64 + 4i64 * numbers.len);
+    drop x_put_32(x, id);
+    drop x_put_32(x, property);
+    drop x_put_32(x, type_of);
+    drop x_put_32(x, 32u32);
+    drop x_put_32(x, numbers.len =>! uint32);
+    for (int64:i in 0i64...numbers.len) { drop x_put_32(x, numbers[i]); }
+    pass raw x_end(x);
+};
+
+// --- the keyboard ---------------------------------------------------------------------------------
+
+// Asks which key has which symbols, and tells the keyboard.
+func:read_keys = NIL(X->:x, Keyboard->:k) {
+    int64:first = x.first_key => int64;
+    int64:count = (x.last_key => int64) - first + 1i64;
+    if (count < 1i64) { fail DisplayConfused; }
+    relay x_begin(x, 101u8, 0u8, 8i64);                     // GetKeyboardMapping
+    drop x_put_8(x, x.first_key);
+    drop x_put_8(x, count =>! uint8);
+    drop x_put_16(x, 0i64);
+    drop x_end(x);
+    relay x_ask(x);
+    int64:each = raw x_byte(x, 1i64) => int64;
+    if ((raw x_32(x, 4i64) => int64) != count * each) { fail DisplayConfused; }
+    for (int64:n in 0i64...each) {
+        for (int64:i in 0i64...count) {
+            uint32:symbol = raw x_32(x, 32i64 + 4i64 * (i * each + n));
+            drop keyboard_learn(k, (first + i) =>! uint8, n, symbol);
+        }
+    }
+    pass raw x_next(x);
+};
+
+// A key that's held down repeats, and in the plain protocol each time looks like letting go
+// and pressing again. The keyboard extension can leave the letting go out.
+func:plain_repeats = NIL(X->:x) {
+    string:name = "XKEYBOARD";
+    relay x_begin(x, 98u8, 0u8, 20i64);                     // QueryExtension
+    drop x_put_16(x, name.len);
+    drop x_put_16(x, 0i64);
+    drop x_put_text(x, name);
+    drop x_end(x);
+    relay x_ask(x);
+    bool:there = raw x_byte(x, 8i64) != 0u8;
+    uint8:request = raw x_byte(x, 9i64);
+    drop x_next(x);
+    if (!there) { pass NIL; }
+
+    relay x_begin(x, request, 0u8, 8i64);                   // UseExtension, version 1.0
+    drop x_put_16(x, 1i64);
+    drop x_put_16(x, 0i64);
+    drop x_end(x);
+    relay x_ask(x);
+    drop x_next(x);
+
+    relay x_begin(x, request, 21u8, 28i64);                 // PerClientFlags
+    drop x_put_16(x, 100hexi64);                            // of the keyboard in use,
+    drop x_put_16(x, 0i64);
+    drop x_put_32(x, 1u32);                                 // change this one, DetectableAutoRepeat,
+    drop x_put_32(x, 1u32);                                 // to on
+    for (int64:i in 0i64...3i64) { drop x_put_32(x, 0u32); }
+    drop x_end(x);
+    relay x_ask(x);
+    pass raw x_next(x);
+};
+
+// --- opening ------------------------------------------------------------------------------------------
+
+func:larger = int64(int64:width, int64:height) never fails {
+    int64:n = is (width / WIDTH < height / HEIGHT) : width / WIDTH : height / HEIGHT;
+    if (n < 1i64) { pass 1i64; }
+    pass is (n > MOST) : MOST : n;
+};
+
+// Opens a window with this title, `scale` times a Game Boy's screen, or as large as fits in
+// three quarters of this one when that's 0. The keyboard learns the keys.
+pub func:window_open = Window(move X:display, string:title, int64:scale, Keyboard->:k) {
+    X:x = move(display);
+    relay plain_repeats(@x);
+    relay read_keys(@x, k);
+    uint32:utf8 = relay x_atom(@x, "UTF8_STRING");
+    uint32:net_name = relay x_atom(@x, "_NET_WM_NAME");
+    uint32:protocols = relay x_atom(@x, "WM_PROTOCOLS");
+    uint32:closing = relay x_atom(@x, "WM_DELETE_WINDOW");
+
+    uint32[4]:pens = [];
+    for (int64:shade in 0i64...4i64) {
+        uint32:colour = relay grey(@x, (3i64 - shade) * 55hexi64);
+        pens[shade] = raw x_new_id(@x);
+        relay make_pen(@x, pens[shade], colour);
+    }
+
+    int64:n = is (scale > 0i64) : scale : raw larger(x.width * 3i64 / 4i64, x.height * 3i64 / 4i64);
+    int64:width = n * WIDTH;
+    int64:height = n * HEIGHT;
+    uint32:id = raw x_new_id(@x);
+    uint32:pixmap = raw x_new_id(@x);
+    relay make_window(@x, id, width, height);
+    relay make_pixmap(@x, pixmap, width, height);
+
+    relay set_text(@x, id, WM_CLASS, STRING, "nitdmg\0nitdmg\0");
+    uint32[1]:close = [closing];
+    relay set_numbers(@x, id, protocols, ATOM, close[0i64...1i64]);
+    uint32[9]:hints = [1u32, 1u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32];       // it wants the keyboard
+    relay set_numbers(@x, id, WM_HINTS, WM_HINTS, hints[0i64...9i64]);
+    uint32[18]:sizes = [];
+    sizes[0i64] = 10hexu32;                                 // it can't be smaller than the real one
+    sizes[5i64] = WIDTH =>! uint32;
+    sizes[6i64] = HEIGHT =>! uint32;
+    relay set_numbers(@x, id, WM_NORMAL_HINTS, WM_SIZE_HINTS, sizes[0i64...18i64]);
+
+    Window:w = Window{
+        x: move(x), id: id, pixmap: pixmap, pens: pens,
+        utf8: utf8, net_name: net_name, protocols: protocols, closing: closing,
+        width: width, height: height, scale: n,
+        shown: buffer_new(WIDTH * HEIGHT), changed: [], asked: false, drawn: 0i64
+    };
+    relay window_title(@w, title);
+    drop change_all(@w);
+    relay draw_changed(@w);
+    relay tell(@w.x, 8u8, id);                              // MapWindow
+    relay x_flush(@w.x);
+    pass w;
+};
+
+pub func:window_title = NIL(Window->:w, string:title) {
+    relay set_text(@w.x, w.id, WM_NAME, STRING, title);
+    relay set_text(@w.x, w.id, w.net_name, w.utf8, title);
+    pass relay x_flush(@w.x);
+};
+
+// --- the picture ----------------------------------------------------------------------------------------
+
+// Fills the runs of one shade in the changed lines of the pixmap.
+func:draw_shade = NIL(Window->:w, uint8:shade) {
+    X->:x = @w.x;
+    int64:n = w.scale;
+    int64:room = (x.largest - 12i64) / 8i64;                // rectangles that one request can take
+    int64:count = 0i64;
+    for (int64:y in 0i64...HEIGHT) {
+        if (!w.changed[y]) { continue; }
+        int64:at = 0i64;
+        while (at < WIDTH) decreases WIDTH - at {
+            uint8:there = w.shown[y * WIDTH + at];
+            int64:over = at + 1i64;
+            while (over < WIDTH && w.shown[y * WIDTH + over] == there) decreases WIDTH - over { over = over + 1i64; }
+            if (there == shade) {
+                if (count == 0i64) {
+                    relay x_begin(x, 70u8, 0u8, x.largest); // PolyFillRectangle
+                    drop x_put_32(x, w.pixmap);
+                    drop x_put_32(x, w.pens[shade => int64]);
+                }
+                drop x_put_16(x, at * n);
+                drop x_put_16(x, y * n);
+                drop x_put_16(x, (over - at) * n);
+                drop x_put_16(x, n);
+                count = count + 1i64;
+                if (count == room) { drop x_end(x); count = 0i64; }
+            }
+            at = over;
+        }
+    }
+    if (count != 0i64) { drop x_end(x); }
+    pass NIL;
+};
+
+// Brings lines `from` to `to` from the pixmap to the middle of the window.
+func:uncover = NIL(Window->:w, int64:from, int64:to) {
+    X->:x = @w.x;
+    int64:n = w.scale;
+    int64:left = (w.width - WIDTH * n) / 2i64;
+    int64:top = (w.height - HEIGHT * n) / 2i64;
+    relay x_begin(x, 62u8, 0u8, 28i64);                     // CopyArea
+    drop x_put_32(x, w.pixmap);
+    drop x_put_32(x, w.id);
+    drop x_put_32(x, w.pens[0i64]);
+    drop x_put_16(x, 0i64);
+    drop x_put_16(x, from * n);
+    drop x_put_16(x, left);
+    drop x_put_16(x, top + from * n);
+    drop x_put_16(x, WIDTH * n);
+    drop x_put_16(x, (to - from) * n);
+    pass raw x_end(x);
+};
+
+func:draw_changed = NIL(Window->:w) {
+    int64:from = HEIGHT;
+    int64:to = 0i64;
+    for (int64:y in 0i64...HEIGHT) {
+        if (w.changed[y]) {
+            if (from == HEIGHT) { from = y; }
+            to = y + 1i64;
+        }
+    }
+    if (from >= to) { pass NIL; }
+    for (uint8:shade in 0u8..3u8) { relay draw_shade(w, shade); }
+    w.changed = [];
+    pass relay uncover(w, from, to);
+};
+
+func:change_all = NIL(Window->:w) never fails {
+    for (int64:y in 0i64...HEIGHT) { w.changed[y] = true; }
+    pass NIL;
+};
+
+// Shows a frame: a byte a pixel, from 0 for the lightest to 3. False when the display is
+// still at the last one, and this one is left out.
+pub func:window_show = bool(Window->:w, buffer->:screen) {
+    if (w.asked) { pass false; }
+    bool:differs = false;
+    for (int64:y in 0i64...HEIGHT) {
+        for (int64:i in y * WIDTH...(y + 1i64) * WIDTH) {
+            uint8:shade = (<-screen)[i];
+            if (w.shown[i] != shade) { w.shown[i] = shade; w.changed[y] = true; differs = true; }
+        }
+    }
+    if (differs) {
+        relay draw_changed(w);
+        relay x_begin(@w.x, 43u8, 0u8, 4i64);               // GetInputFocus: any request with a reply does
+        drop x_end(@w.x);
+        w.asked = true;
+        relay x_flush(@w.x);
+    }
+    w.drawn = w.drawn + 1i64;
+    pass true;
+};
+
+// The window has another size. The picture takes the largest scale that fits, and the rest
+// is black: the server empties a window when its size changes, and an Expose follows, which
+// brings the picture back.
+func:resized = NIL(Window->:w, int64:width, int64:height) {
+    if (width == w.width && height == w.height) { pass NIL; }
+    w.width = width;
+    w.height = height;
+    int64:n = raw larger(width, height);
+    if (n != w.scale) {
+        w.scale = n;
+        relay tell(@w.x, 54u8, w.pixmap);                   // FreePixmap
+        relay make_pixmap(@w.x, w.pixmap, n * WIDTH, n * HEIGHT);
+        drop change_all(w);
+    }
+    pass relay draw_changed(w);
+};
+
+// --- what happens to it ------------------------------------------------------------------------------------
+
+// Waits until something comes from the display, or until this time, or for good if it's
+// negative. Fails with StopAsked once somebody has asked the program to stop.
+pub func:window_wait = NIL(Window->:w, int64:until) {
+    relay x_flush(@w.x);
+    pass relay x_wait(@w.x, until);
+};
+
+// Deals with one thing that has come, and says what the user wants by it. NIL when there's
+// nothing more.
+pub func:window_event = Command?(Window->:w, Keyboard->:k) {
+    X->:x = @w.x;
+    if (!(relay x_has_message(x))) { pass NIL; }
+    Command:wanted = Command.Nothing;
+    // The top bit says that another program sent it. Those that manage windows do.
+    pick (raw x_byte(x, 0i64) & 7Fhexu8) {
+        (0u8)  { fail DisplayConfused; },                   // an error: we asked for something wrong
+        (1u8)  { w.asked = false; },                        // the reply to GetInputFocus
+        (2u8)  { wanted = raw keyboard_press(k, raw x_byte(x, 1i64)); },
+        (3u8)  { drop keyboard_release(k, raw x_byte(x, 1i64)); },
+        (10u8) { drop keyboard_let_go(k); },                // FocusOut
+        (12u8) { relay uncover(w, 0i64, HEIGHT); },         // Expose
+        (22u8) { relay resized(w, raw x_16(x, 20i64), raw x_16(x, 22i64)); },   // ConfigureNotify
+        (33u8) {                                            // ClientMessage
+            if (raw x_32(x, 8i64) == w.protocols && raw x_32(x, 12i64) == w.closing) { wanted = Command.Quit; }
+        },
+        (*)    { }
+    }
+    drop x_next(x);
+    pass wanted;
+};

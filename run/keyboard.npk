@@ -1,0 +1,100 @@
+// The computer's keyboard as a Game Boy's buttons.
+//
+// A key is known by the number X has for it, and what it does by the symbol on it, so
+// this is the same wherever a keyboard's layout puts the Z.
+//
+// A TAP IS NEVER LOST. A game looks at its buttons once a frame, and a key can go down
+// and up again between two looks. So a button that was pressed since the last look is held
+// for the next one, even if it's up by then.
+
+mod:keyboard;
+
+use "../src/joypad.npk".*;
+
+pub enum:Command = { Nothing; Quit; Pause; Picture; };
+
+pub struct:Keyboard = {
+    uint8[256]:button;          // the joypad's bit for each key, or 0
+    Command[256]:command;
+    bool[256]:down;
+    uint8:tapped;               // pressed since the last look
+    uint8:across;               // of LEFT and RIGHT, the one pressed last
+    uint8:along;                // and of UP and DOWN
+    bool[11]:known;             // is there a key for each of the eight buttons and three commands,
+    int64[11]:place;            // and at which place on it was the symbol?
+};
+
+pub func:keyboard_new = Keyboard() never fails {
+    pass Keyboard{ button: [], command: [], down: [], tapped: 0u8, across: 0u8, along: 0u8, known: [], place: [] };
+};
+
+// The key `key` has this symbol on it, by X's numbers in keysymdef.h.
+//
+// A key has several: for Shift, and for each layout that the user switches between. They're
+// told by `place`, the first of every key before the second of any. A symbol belongs to the
+// keys that have it earliest, and a key does what the first of its symbols that means
+// anything says. So with an American and a German layout, where the Y and the Z have changed
+// places, the first layout counts. With a Russian and an American one it's the second that
+// has the X and the Z.
+pub func:keyboard_learn = NIL(Keyboard->:k, uint8:key, int64:place, uint32:symbol) never fails {
+    int64:what = 0i64;
+    bool:means_nothing = false;
+    uint8:button = 0u8;
+    Command:command = Command.Nothing;
+    pick (symbol) {
+        (0FF53hexu32) { button = RIGHT; },
+        (0FF51hexu32) { what = 1i64; button = LEFT; },
+        (0FF52hexu32) { what = 2i64; button = UP; },
+        (0FF54hexu32) { what = 3i64; button = DOWN; },
+        (78hexu32)    { what = 4i64; button = A; },                         // x
+        (7Ahexu32)    { what = 5i64; button = B; },                         // z
+        (0FF08hexu32, 0FFE2hexu32) { what = 6i64; button = SELECT; },       // Backspace and the right Shift
+        (0FF0Dhexu32, 0FF8Dhexu32) { what = 7i64; button = START; },        // Enter, and the number pad's
+        (0FF1Bhexu32) { what = 8i64; command = Command.Quit; },             // Escape
+        (70hexu32)    { what = 9i64; command = Command.Pause; },            // p
+        (0FFC9hexu32) { what = 10i64; command = Command.Picture; },         // F12
+        (*) { means_nothing = true; }       // not `pass`: see finding 9 in FINDINGS.md
+    }
+    if (means_nothing) { pass NIL; }
+    int64:n = key => int64;
+    if (k.known[what] && k.place[what] != place) { pass NIL; }
+    if (k.button[n] != 0u8 || k.command[n] != Command.Nothing) { pass NIL; }
+    k.known[what] = true;
+    k.place[what] = place;
+    k.button[n] = button;
+    k.command[n] = command;
+    pass NIL;
+};
+
+pub func:keyboard_press = Command(Keyboard->:k, uint8:key) never fails {
+    int64:n = key => int64;
+    if (k.down[n]) { pass Command.Nothing; }        // a key held down says so again and again
+    k.down[n] = true;
+    uint8:b = k.button[n];
+    k.tapped = k.tapped | b;
+    if ((b & (LEFT | RIGHT)) != 0u8) { k.across = b; }
+    if ((b & (UP | DOWN)) != 0u8) { k.along = b; }
+    pass k.command[n];
+};
+
+pub func:keyboard_release = NIL(Keyboard->:k, uint8:key) never fails {
+    k.down[key => int64] = false;
+    pass NIL;
+};
+
+// The window has lost the keyboard, and won't hear of any key that's let go from now on.
+pub func:keyboard_let_go = NIL(Keyboard->:k) never fails {
+    k.down = [];
+    pass NIL;
+};
+
+// A look at the buttons. A Game Boy's cross can't be pressed on two opposite sides, and
+// some games go wrong when it seems to be, so the last one pressed counts.
+pub func:keyboard_look = uint8(Keyboard->:k) never fails {
+    uint8:held = k.tapped;
+    for (int64:i in 0i64...256i64) { if (k.down[i]) { held = held | k.button[i]; } }
+    k.tapped = 0u8;
+    if ((held & (LEFT | RIGHT)) == (LEFT | RIGHT)) { held = held & ~(LEFT | RIGHT) | k.across; }
+    if ((held & (UP | DOWN)) == (UP | DOWN)) { held = held & ~(UP | DOWN) | k.along; }
+    pass held;
+};
