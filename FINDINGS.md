@@ -2,7 +2,7 @@
 
 nitdmg is also a test of the language it's written in. This is the list of faults and rough spots met on the way, each with a small program in [findings/](findings/) that shows it alone. The compiler is the pinned one: commit `f3143f65`, with LLVM 20.1.8.
 
-No wrong code and no silent failure has turned up. The programs of 1 to 4 are refused or fail to build, and 5 and 6 are proofs that could be had and aren't.
+No wrong code and no silent failure has turned up. The programs of 1 to 4 and 8 are refused or fail to build, and 5 to 7 and 9 are proofs that could be had and aren't.
 
 ## 1. A 64 KiB array inside a struct doesn't build
 
@@ -38,6 +38,26 @@ Compiling `tests/cpu/sst.npk` from this repository's root reports errors at `sst
 
 *Here:* `ppu_strain` puts the comparison in a `bool` first, and the condition reads as well as before.
 
+## 7. The prover doesn't know the length of a buffer that was just made
+
+[new_buffer_proof.npk](findings/new_buffer_proof.npk). After `buffer:b = buffer_new(n);` a loop over `0i64...n` that writes `b[i]` isn't proved: in the problem for Z3 the buffer's length can be anything. The same loop over `0i64...b.len` is. Again it's the safe side, and only the proof is lost.
+
+*Here:* the file for a save is filled up to its own `len`, with the clock's part worked out in an array beforehand.
+
+## 8. `r.is_error && r.err == X` is refused
+
+[error_in_and.npk](findings/error_in_and.npk), `NITPICK-TAINT-001`. A `Result`'s error may be read where the program has made sure that there is one, and an `if` inside an `if` counts for that. An `&&` doesn't, though it reads its right side only when the left is true. "Is it this error?" is asked at almost every system call, and takes two `if`s each time. The message says what's wrong, but not that nesting is the way out.
+
+## 9. The prover forgets that an arm of a `pick` left
+
+[leaving_arm_proof.npk](findings/leaving_arm_proof.npk). Three arms: two give `n` a value, and `(*)` goes back to the caller with `pass`. After the `pick`, `t[n]` isn't proved. In the problem for Z3, `n` is the first arm's value if the selector was the first arm's, and else the second's. That the selector was one of the two isn't said, and the second's value is only given for its own selector, so `n` can be anything. Asserting "one of the arms that go on was taken" after the `pick` would do it. The run-time check stays in, so it's the safe side.
+
+*Here:* in `keyboard_learn` the last arm makes a note and an `if` after the `pick` leaves.
+
+## What a program has to go to the kernel for
+
+This isn't a fault, only a list, for whoever plans the library. A program with a window and a save needed `sys` for a local socket, for waiting on two descriptors until a time (outside an `async` function), for `fsync`, for a plain `rename`, for `flock`, for the time of day, and for hearing of Ctrl-C and SIGTERM. Of these only `rename` has a word in `lib/`. `write_file` puts a file in place but can't promise that it's on the disk, which a save needs. All nine calls are in [run/linux.npk](run/linux.npk), and Nitpick checks nothing in them but that their result is looked at.
+
 ## What fitted well
 
 - The wrapping operators beside the checked ones. `+%` is what the registers do and `+` is what the carry sums need, and the source shows which is which.
@@ -50,3 +70,7 @@ Compiling `tests/cpu/sst.npk` from this repository's root reports errors at `sst
 - A `limit` on the PPU's dot, line and lists of ten. Z3 then shows that every step from one dot to the next stays in the frame, and that no index into OAM or a line's ten objects can be wrong.
 - `is (a) : b : c` and `pick` as values, for a pixel that comes from one of four places. The drawing reads close to the way the Pan Docs tell it.
 - `write_file` and wrapping arithmetic were all a PNG writer needed.
+- `sys` takes the address of an array or a string as it is, and gives a `Result`. Nine system calls took no `wild` and no cast of a pointer.
+- `OwnedFd` closes itself. A connection that fails halfway, or a save that can't be written, leaves no descriptor open, and nothing in the code says so.
+- An error is a name, and `why` it happened is a `pick`. The kernel's own numbers come through as `NotFound`, `Exists` and `WouldBlock`.
+- A loop must say why it ends, or that it doesn't. Of the player's loops the ones that wait are marked `unbounded`, and reading down that list was a good check of what could hang.

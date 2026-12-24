@@ -1,0 +1,42 @@
+// A `Result`'s error may be read only where the program has made sure there is one. An
+// `if` inside an `if` counts for that, as in `nested`, and the same question asked with
+// `&&` doesn't: `joined` is refused with NITPICK-TAINT-001, though `&&` reads its right
+// side only when the left is true.
+//
+//   npkc error_in_and.npk -o x.ll
+
+mod:error_in_and;
+
+error:Tired;
+
+func:work = int64(int64:n) { if (n > 2i64) { fail Tired; } pass n; };
+
+func:nested = bool(int64:n) never fails {
+    Result<int64>:r = work(n);
+    if (r.is_error) { if (r.err == Tired) { pass true; } }
+    pass false;
+};
+
+func:joined = bool(int64:n) never fails {
+    Result<int64>:r = work(n);
+    if (r.is_error && r.err == Tired) { pass true; }
+    pass false;
+};
+
+func:main = int32(cstring[]:argv) {
+    exit is ((raw nested(argv.len)) == (raw joined(argv.len))) : 0i32 : 1i32;
+};
+
+func:failsafe = int32(Error:e) {
+    pick (e) {
+        (Tired)            { exit 2i32; },
+        (HeapOom)          { exit 28i32; },
+        (HeapBadRequest)   { exit 29i32; },
+        (WildLeak)         { exit 30i32; },
+        (Unreachable)      { exit 31i32; },
+        (StackExhausted)   { exit 32i32; },
+        (MachineFault)     { exit 33i32; },
+        (*)                { exit 99i32; }
+    }
+    exit 99i32;
+};

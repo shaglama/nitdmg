@@ -1,0 +1,53 @@
+// The prover forgets that an arm left. After the `pick` in `leaves`, `symbol` is 5 or 6 and
+// `n` is 1 or 2, since the third arm has gone back to the caller. The index isn't proved
+// all the same. In `stays` the third arm only makes a note, an `if` below it leaves, and it
+// is proved.
+//
+//   npkc leaving_arm_proof.npk -o x.ll --obligations DIRECTORY
+//
+// and then z3 on the DIRECTORY's .smt2 file for each: `stays` says unsat, proved, and
+// `leaves` says sat for its index.
+
+mod:leaving_arm_proof;
+
+func:leaves = uint8(uint32:symbol, uint8[4]:t) never fails {
+    int64:n = 0i64;
+    pick (symbol) {
+        (5u32) { n = 1i64; },
+        (6u32) { n = 2i64; },
+        (*)    { pass 0u8; }
+    }
+    pass t[n];
+};
+
+func:stays = uint8(uint32:symbol, uint8[4]:t) never fails {
+    int64:n = 0i64;
+    bool:other = false;
+    pick (symbol) {
+        (5u32) { n = 1i64; },
+        (6u32) { n = 2i64; },
+        (*)    { other = true; }
+    }
+    if (other) { pass 0u8; }
+    pass t[n];
+};
+
+func:main = int32(cstring[]:argv) {
+    uint8[4]:t = [0u8, 0u8, 0u8, 0u8];
+    uint32:symbol = argv.len =>! uint32;
+    exit ((raw leaves(symbol, t)) | (raw stays(symbol, t))) => int32;
+};
+
+func:failsafe = int32(Error:e) {
+    pick (e) {
+        (HeapOom)          { exit 28i32; },
+        (HeapBadRequest)   { exit 29i32; },
+        (WildLeak)         { exit 30i32; },
+        (Unreachable)      { exit 31i32; },
+        (StackExhausted)   { exit 32i32; },
+        (MachineFault)     { exit 33i32; },
+        (OutOfBounds)      { exit 34i32; },
+        (*)                { exit 99i32; }
+    }
+    exit 99i32;
+};

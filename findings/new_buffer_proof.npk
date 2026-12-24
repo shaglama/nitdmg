@@ -1,0 +1,43 @@
+// The prover doesn't know how long a buffer is that was made one line above. In
+// `by_size` the loop ends at the `n` that `buffer_new` was given, and the index isn't
+// proved. In `by_length` it ends at the buffer's own `len`, and it is.
+//
+//   npkc new_buffer_proof.npk -o x.ll --obligations DIRECTORY
+//
+// and then z3 on the DIRECTORY's .smt2 file for each: `by_length` says unsat, proved, and
+// `by_size` says sat for its index.
+
+mod:new_buffer_proof;
+
+func:by_size = buffer(int64:n) never fails {
+    buffer:b = buffer_new(n);
+    for (int64:i in 0i64...n) { b[i] = 7u8; }
+    pass b;
+};
+
+func:by_length = buffer(int64:n) never fails {
+    buffer:b = buffer_new(n);
+    for (int64:i in 0i64...b.len) { b[i] = 7u8; }
+    pass b;
+};
+
+func:main = int32(cstring[]:argv) {
+    buffer:a = raw by_size(argv.len);
+    buffer:b = raw by_length(argv.len);
+    exit (a.len + b.len) =>! int32;
+};
+
+func:failsafe = int32(Error:e) {
+    pick (e) {
+        (IntOverflow)      { exit 20i32; },
+        (OutOfBounds)      { exit 21i32; },
+        (HeapOom)          { exit 28i32; },
+        (HeapBadRequest)   { exit 29i32; },
+        (WildLeak)         { exit 30i32; },
+        (Unreachable)      { exit 31i32; },
+        (StackExhausted)   { exit 32i32; },
+        (MachineFault)     { exit 33i32; },
+        (*)                { exit 99i32; }
+    }
+    exit 99i32;
+};
