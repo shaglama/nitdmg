@@ -5,7 +5,7 @@
 // `write` or `idle` is one M-cycle (4 T-cycles), so a machine that moves its
 // timers, its DMA and its PPU forward by one M-cycle inside each of the three
 // is in step with the CPU at every access, in the middle of an instruction as
-// much as between two. The other five take no time.
+// much as between two. The other seven take no time.
 //
 // The CPU is generic over this trait, so each machine gets a copy of the CPU
 // with its own bus compiled in, and a test bus costs the real one nothing.
@@ -25,6 +25,10 @@ pub trait:Bus = {
     // is also what time passing in HALT and STOP looks like from here.
     func:idle = NIL(Self->:self) never fails;
 
+    // The CPU's 16-bit counter steps `addr` up or down in the M-cycle that the next
+    // call passes, and that puts `addr` on the address bus: no time.
+    func:counting = NIL(Self->:self, uint16:addr) never fails;
+
     // What a read of `addr` would have found in the M-cycle that just passed, no
     // time. The CPU asks once, when it wakes from HALT: see `cpu_step`.
     func:glance = uint8(Self->:self, uint16:addr) never fails;
@@ -33,6 +37,10 @@ pub trait:Bus = {
 
     // The interrupts both requested and enabled, IF & IE, in bits 0 to 4.
     func:pending = uint8(Self->:self) never fails;
+
+    // The same, less the ones that came too late in the M-cycle that just passed
+    // to wake a CPU from HALT. They wake it in the next.
+    func:waking = uint8(Self->:self) never fails;
 
     // The CPU is taking interrupt `line` (0 to 4): clear its bit in IF.
     func:acknowledge = NIL(Self->:self, uint8:line) never fails;

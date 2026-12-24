@@ -1,12 +1,15 @@
 // Runs a ROM with no window and no sound:
 //
-//   nitdmg ROM [--until blargg|mooneye] [--seconds N] [--trace FILE] [--speed]
+//   nitdmg ROM [--until blargg|mooneye|breakpoint] [--seconds N] [--frame N]
+//              [--keys SCRIPT] [--shot FILE] [--trace FILE] [--speed]
 //
 // It runs for N seconds of the Game Boy's time, 60 unless told otherwise, as
-// fast as it can. `--until` names how a test ROM says it's finished, and the run
-// ends there. What the ROM sends to the link port goes to the standard output.
-// `--trace` writes a line for each instruction, and `--speed` says at the end how
-// fast it went.
+// fast as it can, or up to the Nth VBlank if `--frame` names one that comes first.
+// `--until` names how a test ROM says it's finished, and the run ends there.
+// `--keys` presses buttons: see keys.npk. What the ROM sends to the link port goes
+// to the standard output. `--shot` saves the screen as it is when the run ends, as
+// a PNG. `--trace` writes a line for each instruction, and `--speed` says at the
+// end how fast it went.
 //
 // It exits with 0 when the test passed, or when there was no test and the time
 // is up; 1 when the test failed; 2 when it can't start; and 3 when the time was
@@ -15,10 +18,13 @@
 mod:nitdmg;
 
 use "../.nitpick/lib/nio.npk".*;
+use "../.nitpick/lib/nstr.npk".{nstr_starts_with};
 use "../src/cartridge.npk".*;
 use "../src/cpu.npk".*;
 use "../src/machine.npk".*;
 use "../src/serial.npk".{serial_take};
+use "./keys.npk".*;
+use "./png.npk".*;
 use "./trace.npk".*;
 use "./verdict.npk".*;
 
@@ -26,7 +32,9 @@ error:CannotPrint;
 
 fixed int64:CYCLES_A_SECOND = 1048576i64;
 
-struct:Options = { string:rom; Test:test; int64:seconds; string:trace; bool:speed; };
+struct:Options = {
+    string:rom; Test:test; int64:seconds; int64:frame; Keys:keys; string:trace; string:shot; bool:speed;
+};
 
 // One byte as text, whatever it is.
 func:letter_of = string(uint8:b) {
@@ -39,8 +47,8 @@ func:text_of = string(cstring:c) never fails {
     pass string_concat(string_from_bytes(c.ptr, c.len), "");
 };
 
-// A whole number of seconds from 1 to 99,999, or 0 for anything else.
-func:seconds_in = int64(string:s) never fails {
+// A whole number from 1 to 99,999, or 0 for anything else.
+func:number_in = int64(string:s) never fails {
     if (s.len > 5i64) { pass 0i64; }
     int64:n = 0i64;
     for (int64:i in 0i64...s.len) {
@@ -52,36 +60,47 @@ func:seconds_in = int64(string:s) never fails {
 };
 
 // The options, or NIL if they can't be understood.
-func:options_in = Options?(cstring[]:argv) never fails {
-    string:rom = "";
-    string:trace = "";
-    Test:test = Test.None;
-    int64:seconds = 60i64;
-    bool:speed = false;
+func:options_in = Options?(cstring[]:argv) {
+    Options:o = Options{
+        rom: "", test: Test.None, seconds: 60i64, frame: 0i64, keys: (relay keys_from("")) ??! CannotPrint,
+        trace: "", shot: "", speed: false
+    };
     int64:n = argv.len;
     int64:i = 1i64;
     while (i < n) decreases n - i {
         string:word = raw text_of(argv[i]);
         i = i + 1i64;
-        if (string_equals(word, "--until") || string_equals(word, "--seconds") || string_equals(word, "--trace")) {
-            if (i >= n) { pass NIL; }
-            string:value = raw text_of(argv[i]);
-            i = i + 1i64;
-            if (string_equals(word, "--trace")) { trace = move(value); }
-            else if (string_equals(word, "--seconds")) {
-                seconds = raw seconds_in(value);
-                if (seconds == 0i64) { pass NIL; }
-            }
-            else if (string_equals(value, "blargg")) { test = Test.Blargg; }
-            else if (string_equals(value, "mooneye")) { test = Test.Mooneye; }
+        if (string_equals(word, "--speed")) { o.speed = true; continue; }
+        if (!(raw nstr_starts_with(word, "--"))) {
+            if (o.rom.len != 0i64) { pass NIL; }
+            o.rom = move(word);
+            continue;
+        }
+        if (i >= n) { pass NIL; }
+        string:value = raw text_of(argv[i]);
+        i = i + 1i64;
+        if (string_equals(word, "--trace")) { o.trace = move(value); }
+        else if (string_equals(word, "--shot")) { o.shot = move(value); }
+        else if (string_equals(word, "--keys")) {
+            Keys?:keys = relay keys_from(value);
+            if (keys == NIL) { pass NIL; }
+            o.keys = move(keys) ??! CannotPrint;
+        }
+        else if (string_equals(word, "--seconds") || string_equals(word, "--frame")) {
+            int64:number = raw number_in(value);
+            if (number == 0i64) { pass NIL; }
+            if (string_equals(word, "--frame")) { o.frame = number; } else { o.seconds = number; }
+        }
+        else if (string_equals(word, "--until")) {
+            if (string_equals(value, "blargg")) { o.test = Test.Blargg; }
+            else if (string_equals(value, "mooneye")) { o.test = Test.Mooneye; }
+            else if (string_equals(value, "breakpoint")) { o.test = Test.Breakpoint; }
             else { pass NIL; }
         }
-        else if (string_equals(word, "--speed")) { speed = true; }
-        else if (rom.len == 0i64) { rom = move(word); }
         else { pass NIL; }
     }
-    if (rom.len == 0i64) { pass NIL; }
-    pass Options{ rom: move(rom), test: test, seconds: seconds, trace: move(trace), speed: speed };
+    if (o.rom.len == 0i64) { pass NIL; }
+    pass o;
 };
 
 func:load = Cartridge(string:path) {
@@ -95,17 +114,25 @@ func:run = Verdict(Cpu->:c, Machine->:m, Options->:o, NioW->:out, NioW->:trace) 
     bool:tracing = o.trace.len != 0i64;
     string:said = "";
     bool:started = false;
+    int64:frame = m.ppu.frames;
     // The step after a HALT ends may take no time, but there's only one of it.
     while (m.cycles < until) decreases 2i64 * (until - m.cycles) + (is (c.woken) : 1i64 : 0i64) {
         string:line = "";
         if (c.mode == Mode.Running) {
             if (tracing) { line = relay trace_line(c, m); }
+            if (o.test == Test.Breakpoint && raw machine_peek(m, c.pc) == 40hexu8) { pass Verdict.Passed; }
             if (o.test == Test.Mooneye && raw machine_peek(m, c.pc) == 40hexu8) {
                 Verdict:v = raw mooneye_says(c);
                 if (v != Verdict.Running) { pass v; }
             }
         }
         drop cpu_step(c, m);
+        if (m.ppu.frames != frame) {
+            frame = m.ppu.frames;
+            uint8?:held = relay keys_at(@o.keys, frame);
+            if (held != NIL) { drop machine_hold(m, held ?? 0u8); }
+            if (frame == o.frame) { pass Verdict.Running; }
+        }
         if (line.len != 0i64 && !c.interrupted) { relay nio_line(trace, line); }
 
         uint8?:sent = raw serial_take(@m.serial);
@@ -131,12 +158,13 @@ func:run = Verdict(Cpu->:c, Machine->:m, Options->:o, NioW->:out, NioW->:trace) 
 };
 
 func:usage = NIL(NioW->:out) {
-    pass relay nio_line(out, "usage: nitdmg ROM [--until blargg|mooneye] [--seconds N] [--trace FILE] [--speed]");
+    relay nio_line(out, "usage: nitdmg ROM [--until blargg|mooneye|breakpoint] [--seconds N] [--frame N]");
+    pass relay nio_line(out, "              [--keys 60:start,64:,200:right+a] [--shot FILE] [--trace FILE] [--speed]");
 };
 
 func:main = int32(cstring[]:argv) {
     NioW:out = raw nio_stdout();
-    Options?:given = raw options_in(argv);
+    Options?:given = options_in(argv) ?! CannotPrint;
     if (given == NIL) {
         usage(@out) ?! CannotPrint;
         exit 2i32;
@@ -161,6 +189,10 @@ func:main = int32(cstring[]:argv) {
     Machine:m = raw machine_after_boot(move(cart));
     int64:from = mono_now();
     Verdict:v = run(@c, @m, @o, @out, @trace) ?! CannotPrint;
+    if (o.shot.len != 0i64) {
+        buffer:image = raw png_of(@m.ppu.video.screen);
+        write_file(to_cstring(o.shot) ?! CannotPrint, string_from_bytes(image.ptr, image.len)) ?! CannotPrint;
+    }
     int64:took = (mono_now() - from) / 1000000i64;
     if (o.speed && took > 0i64) {
         int64:times = (m.cycles *% 1000i64) / CYCLES_A_SECOND / took;

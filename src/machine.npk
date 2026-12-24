@@ -1,13 +1,13 @@
 // The Game Boy around the CPU: the memory map, and everything that moves when
 // an M-cycle passes.
 //
-// EVERY ACCESS IS `tick`, THEN THE ACCESS. `tick` moves the whole machine on by
-// one M-cycle, and the CPU's read or write is the last thing in that M-cycle,
-// so it sees what the timer, the DMA and the rest did in it.
+// EVERY ACCESS IS `tick`, THE ACCESS, `finish`. `tick` moves the whole machine on
+// by one M-cycle, less the PPU's last dot, and `finish` runs that dot. What the
+// CPU writes lands between the two. What it reads it reads after both. ppu.npk
+// says how that's known.
 //
-// Not here yet: the PPU and the sound. Their registers read FF and ignore
-// writes, as an address with nothing behind it does, LY among them. VRAM and
-// OAM are plain memory until the PPU comes to share them.
+// Not here yet: the sound. Its registers read FF and ignore writes, as an address
+// with nothing behind it does.
 //
 // Written from the Pan Docs (the memory map, OAM DMA, the power-up sequence)
 // and Gekkio's "Game Boy: Complete Technical Reference" (OAM DMA).
@@ -19,6 +19,7 @@ use "./cartridge.npk".*;
 use "./timer.npk".*;
 use "./serial.npk".*;
 use "./joypad.npk".*;
+use "./ppu.npk".*;
 
 // Interrupts, as bits of IF and IE.
 pub fixed uint8:INT_VBLANK = 01hexu8;
@@ -43,9 +44,8 @@ struct:Dma = {
 
 pub struct:Machine = {
     Cartridge:cart;
-    buffer:vram;                // 8 KiB
+    Ppu:ppu;                    // with VRAM and OAM
     buffer:wram;                // 8 KiB
-    uint8[160]:oam;
     uint8[128]:hram;            // FF80-FFFE; the last byte isn't used
     Timer:timer;
     Serial:serial;
@@ -53,18 +53,22 @@ pub struct:Machine = {
     Dma:dma;
     uint8:requested;            // IF, bits 0 to 4
     uint8:enabled;              // IE, all eight bits
+    uint8:late;                 // requested in this M-cycle, but too late to end HALT in it
+    uint16:counted;             // what the CPU's counter has on the address bus, or 0
     bool:stopped;               // STOP mode: the clock stands still
     int64:cycles;               // M-cycles since power-on, those of STOP mode too
 };
 
-// The machine as the DMG's boot ROM leaves it, less the PPU and the sound. RAM
+// The machine as the DMG's boot ROM leaves it, less the sound. RAM
 // holds noise on a real one; here it's zero, so that every run is the same.
 pub func:machine_after_boot = Machine(move Cartridge:cart) never fails {
+    Ppu:ppu = raw ppu_after_boot();
+    drop ppu_show_logo(@ppu, @cart.rom);
     pass Machine{
-        cart: move(cart), vram: buffer_new(8192i64), wram: buffer_new(8192i64), oam: [], hram: [],
+        cart: move(cart), ppu: move(ppu), wram: buffer_new(8192i64), hram: [],
         timer: raw timer_after_boot(), serial: raw serial_new(), joypad: raw joypad_after_boot(),
         dma: Dma{ source: 0FFhexu8, wait: 0u8, next: OAM_SIZE, page: 0u8, busy: false, byte: 0u8 },
-        requested: INT_VBLANK, enabled: 0u8, stopped: false, cycles: 0i64
+        requested: INT_VBLANK, enabled: 0u8, late: 0u8, counted: 0u16, stopped: false, cycles: 0i64
     };
 };
 
@@ -89,10 +93,21 @@ func:tick = NIL(Machine->:m) never fails {
         m.stopped = false;
     }
     uint16:before = m.timer.counter;
-    if (raw timer_tick(@m.timer)) { drop request(m, INT_TIMER); }
-    if (raw serial_tick(@m.serial, before, m.timer.counter)) { drop request(m, INT_SERIAL); }
+    m.late = 0u8;
+    if (raw timer_tick(@m.timer)) { m.late = INT_TIMER; }
+    if (raw serial_tick(@m.serial, before, m.timer.counter)) { m.late = m.late | INT_SERIAL; }
+    drop request(m, m.late);
     drop dma_tick(m);
-    // The PPU's four dots go here.
+    drop ppu_three_dots(@m.ppu, m.dma.busy);
+    drop request(m, m.ppu.requested);
+    pass NIL;
+};
+
+// The M-cycle's last dot, which comes after what the CPU writes in it.
+func:finish = NIL(Machine->:m) never fails {
+    if (m.stopped) { pass NIL; }
+    drop ppu_fourth_dot(@m.ppu, m.dma.busy);
+    drop request(m, m.ppu.requested);
     pass NIL;
 };
 
@@ -110,7 +125,7 @@ func:dma_tick = NIL(Machine->:m) never fails {
         uint8:byte = raw on_a_bus(m, from);
         m.dma.busy = true;
         m.dma.byte = byte;
-        m.oam[n] = byte;
+        m.ppu.video.oam[n] = byte;
         m.dma.next = n + 1i64;
     }
     pass NIL;
@@ -122,7 +137,7 @@ func:dma_tick = NIL(Machine->:m) never fails {
 func:on_a_bus = uint8(Machine->:m, uint16:addr) never fails {
     pick (addr >> 13u16) {
         (0u16, 1u16, 2u16, 3u16) { pass raw rom_read(@m.cart, addr); },
-        (4u16) { pass m.vram[(addr & 1FFFhexu16) => int64]; },
+        (4u16) { pass m.ppu.video.vram[(addr & 1FFFhexu16) => int64]; },
         (5u16) { pass raw ram_read(@m.cart, addr); },
         (*)    { pass m.wram[(addr & 1FFFhexu16) => int64]; }
     }
@@ -139,6 +154,7 @@ func:registers_read = uint8(Machine->:m, uint16:addr) never fails {
         (0FF07hex) { pass 0F8hexu8 | m.timer.tac; },
         (0FF0Fhex) { pass 0E0hexu8 | m.requested; },
         (0FF46hex) { pass m.dma.source; },
+        (0FF40hex..0FF4Bhex) { pass raw ppu_read(@m.ppu, addr); },
         (*)        { pass 0FFhexu8; }
     }
 };
@@ -154,6 +170,7 @@ func:registers_write = NIL(Machine->:m, uint16:addr, uint8:v) never fails {
         (0FF07hex) { drop tac_write(@m.timer, v); },
         (0FF0Fhex) { m.requested = v & 1Fhexu8; },
         (0FF46hex) { m.dma.source = v; m.dma.wait = 2u8; },
+        (0FF40hex..0FF4Bhex) { drop ppu_write(@m.ppu, addr, v); drop request(m, m.ppu.requested); },
         (*)        { }
     }
     pass NIL;
@@ -161,6 +178,7 @@ func:registers_write = NIL(Machine->:m, uint16:addr, uint8:v) never fails {
 
 // Is `addr` on the bus the DMA is reading from? VRAM has one of its own.
 func:in_vram = bool(uint16:addr) pure never fails { pass (addr >> 13u16) == 4u16; };
+func:in_oam = bool(uint16:addr) pure never fails { pass (addr >> 8u16) == 0FEhexu16; };
 func:taken = bool(Machine->:m, uint16:addr) never fails {
     pass m.dma.busy && raw in_vram(addr) == raw in_vram((m.dma.page => uint16) << 8u16);
 };
@@ -171,12 +189,13 @@ pub func:machine_peek = uint8(Machine->:m, uint16:addr) never fails {
     if (addr < 0FE00hexu16) {
         // Two readers, one bus: the CPU gets the byte the DMA asked for.
         if (raw taken(m, addr)) { pass m.dma.byte; }
+        if (raw in_vram(addr) && m.ppu.shut.vram_read) { pass 0FFhexu8; }
         pass raw on_a_bus(m, addr);
     }
     if (addr < 0FF00hexu16) {
-        if (m.dma.busy) { pass 0FFhexu8; }
+        if (m.dma.busy || m.ppu.shut.oam_read) { pass 0FFhexu8; }
         int64:at = (addr & 0FFhexu16) => int64;
-        pass is (at < OAM_SIZE) : m.oam[at] : 0u8;      // nothing is at FEA0-FEFF
+        pass is (at < OAM_SIZE) : m.ppu.video.oam[at] : 0u8;      // nothing is at FEA0-FEFF
     }
     if (addr == 0FFFFhexu16) { pass m.enabled; }
     if (addr >= 0FF80hexu16) { pass m.hram[(addr & 7Fhexu16) => int64]; }
@@ -188,9 +207,10 @@ pub func:machine_peek = uint8(Machine->:m, uint16:addr) never fails {
 func:poke = NIL(Machine->:m, uint16:addr, uint8:v) never fails {
     if (addr < 0FE00hexu16) {
         if (raw taken(m, addr)) { pass NIL; }
+        if (raw in_vram(addr) && m.ppu.shut.vram_write) { pass NIL; }
         pick (addr >> 13u16) {
             (0u16, 1u16, 2u16, 3u16) { drop rom_write(@m.cart, addr, v, m.cycles); },
-            (4u16) { m.vram[(addr & 1FFFhexu16) => int64] = v; },
+            (4u16) { m.ppu.video.vram[(addr & 1FFFhexu16) => int64] = v; },
             (5u16) { drop ram_write(@m.cart, addr, v, m.cycles); },
             (*)    { m.wram[(addr & 1FFFhexu16) => int64] = v; }
         }
@@ -198,7 +218,7 @@ func:poke = NIL(Machine->:m, uint16:addr, uint8:v) never fails {
     }
     if (addr < 0FF00hexu16) {
         int64:at = (addr & 0FFhexu16) => int64;
-        if (!m.dma.busy && at < OAM_SIZE) { m.oam[at] = v; }
+        if (!m.dma.busy && !m.ppu.shut.oam_write && at < OAM_SIZE) { m.ppu.video.oam[at] = v; }
         pass NIL;
     }
     if (addr == 0FFFFhexu16) { m.enabled = v; pass NIL; }
@@ -210,19 +230,32 @@ func:poke = NIL(Machine->:m, uint16:addr, uint8:v) never fails {
 // --- the CPU's side --------------------------------------------------------------------------------
 
 impl:Machine:Bus = {
+    func:counting = NIL(Machine->:self, uint16:addr) never fails { self.counted = addr; pass NIL; };
+
     func:read = uint8(Machine->:self, uint16:addr) never fails {
         drop tick(self);
+        if (raw in_oam(addr)) {
+            drop ppu_strain(@self.ppu, is (raw in_oam(self.counted)) : Strain.ReadAndCount : Strain.Read);
+        }
+        self.counted = 0u16;
+        drop finish(self);
         pass raw machine_peek(self, addr);
     };
 
     func:write = NIL(Machine->:self, uint16:addr, uint8:value) never fails {
         drop tick(self);
+        if (raw in_oam(addr) || raw in_oam(self.counted)) { drop ppu_strain(@self.ppu, Strain.Write); }
+        self.counted = 0u16;
         drop poke(self, addr, value);
+        drop finish(self);
         pass NIL;
     };
 
     func:idle = NIL(Machine->:self) never fails {
         drop tick(self);
+        if (raw in_oam(self.counted)) { drop ppu_strain(@self.ppu, Strain.Write); }
+        self.counted = 0u16;
+        drop finish(self);
         pass NIL;
     };
 
@@ -232,6 +265,10 @@ impl:Machine:Bus = {
 
     func:pending = uint8(Machine->:self) never fails {
         pass self.requested & self.enabled & 1Fhexu8;
+    };
+
+    func:waking = uint8(Machine->:self) never fails {
+        pass self.requested & ~(self.late | self.ppu.unseen) & self.enabled & 1Fhexu8;
     };
 
     func:acknowledge = NIL(Machine->:self, uint8:line) never fails {

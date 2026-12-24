@@ -31,6 +31,10 @@ impl:CountingBus:Bus = {
         pass NIL;
     };
     func:glance = uint8(CountingBus->:self, uint16:addr) never fails { pass self.ram[addr => int64]; };
+    func:counting = NIL(CountingBus->:self, uint16:addr) never fails { pass NIL; };
+
+    func:waking = uint8(CountingBus->:self) never fails { pass raw self.pending(); };
+
     func:pending = uint8(CountingBus->:self) never fails { pass 0u8; };
     func:acknowledge = NIL(CountingBus->:self, uint8:_~line) never fails { pass NIL; };
     func:button_low = bool(CountingBus->:self) never fails { pass false; };

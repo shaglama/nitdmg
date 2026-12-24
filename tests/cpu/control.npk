@@ -221,11 +221,26 @@ func:halt_bug = NIL(Tally->:t, NioW->:out) {
     uint8[2]:halt_inc = [76hexu8, 3Chexu8];                         // HALT; INC A
     Machine:l = raw machine(halt_inc[0i64...2i64], 1u8, 0u8);
     l.cpu.ime = true;
-    l.bus.raise_after = 2i64;
+    l.bus.raise_after = 3i64;
     l.bus.raise_lines = 1u8;
     drop steps(@l, 3i64);
-    relay check(t, out, "an interrupt that arrives right after the HALT, with IME on, is no bug",
+    relay check(t, out, "an interrupt that finds the CPU asleep, with IME on, returns to what follows the HALT",
         l.cpu.pc == 0040hexu16 && raw pushed(@l) == 0101hexu16);
+
+    // The next two are in no document. The first was seen when a game's frames were
+    // compared with another emulator's, and PLAN.md has the reasoning.
+    Machine:r = raw machine(halt_inc[0i64...2i64], 1u8, 0u8);
+    r.cpu.ime = true;
+    r.bus.raise_after = 2i64;
+    r.bus.raise_lines = 1u8;
+    drop steps(@r, 2i64);
+    relay check(t, out, "one that comes in the M-cycle after the HALT's fetch returns to the HALT",
+        r.cpu.pc == 0040hexu16 && raw pushed(@r) == 0100hexu16);
+    Machine:s = raw machine(halt_inc[0i64...2i64], 1u8, 0u8);
+    s.bus.raise_after = 2i64;
+    s.bus.raise_lines = 1u8;
+    drop steps(@s, 3i64);
+    relay check(t, out, "and with IME off it sets off the bug", s.cpu.a == 2u8 && s.cpu.pc == 0102hexu16);
 
     Machine:m = raw machine(halt_inc[0i64...2i64], 1u8, 1u8);
     drop steps(@m, 3i64);

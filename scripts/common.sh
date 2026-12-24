@@ -41,10 +41,25 @@ fetch_commit() {
     [ "$(git -C "$3" rev-parse HEAD)" = "$2" ] || die "$3 is not at $2"
 }
 
-# The test ROMs. Blargg's come built. Mooneye's are built here from their source,
-# with the WLA DX assembler: 10.8 made the ROMs in tests/roms/SHA256SUMS.
+# The test ROMs. Blargg's come built. The rest are built here from their source:
+# mooneye's with the WLA DX assembler, and the others with RGBDS. WLA DX 10.8 and
+# RGBDS 0.4.1 made the ROMs in tests/roms/SHA256SUMS.
 BLARGG_REPO=https://github.com/retrio/gb-test-roms.git
 BLARGG_COMMIT=c240dd7d700e5c0b00a7bbba52b53e4ee67b5f15
 MOONEYE_REPO=https://github.com/Gekkio/mooneye-test-suite.git
 MOONEYE_COMMIT=31510e12eea6286d36eea060a6adde755e1067aa
-NIXPKGS_COMMIT=1e69be93f90631933f1b6cb823bc985c152d2575
+ACID2_REPO=https://github.com/mattcurrie/dmg-acid2.git
+ACID2_COMMIT=8a98ce731f96dde032ffb22ec36dc985d78fdb18
+MEALYBUG_REPO=https://github.com/mattcurrie/mealybug-tearoom-tests.git
+MEALYBUG_COMMIT=70e88fb90b59d19dfbb9c3ac36c64105202bb1f4
+RTC3TEST_REPO=https://github.com/aaaaaa123456789/rtc3test.git
+RTC3TEST_COMMIT=80ae792bf1b3c3387929b912e6df001af3511e24
+
+# The library that dmg-acid2 and the Mealybug tests share, as each of them pins it.
+MGBLIB_REPO=https://github.com/mattcurrie/mgblib.git
+ACID2_MGBLIB_COMMIT=5d829bf2ffa1447dcfd63c5dab2c44488632617e
+MEALYBUG_MGBLIB_COMMIT=1d9045a4b4cbd1ec5223e672a1cef965e9fcd194
+
+# Where nix finds the two assemblers.
+WLA_NIXPKGS=1e69be93f90631933f1b6cb823bc985c152d2575
+RGBDS_NIXPKGS=1c1f5649bb9c1b0d98637c8c365228f57126f361

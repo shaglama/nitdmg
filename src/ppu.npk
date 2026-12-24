@@ -1,0 +1,444 @@
+// The PPU: what the screen does and when, its registers, and its interrupts.
+//
+// A line is 456 dots, a dot is a T-cycle, and 154 lines are a frame. Lines 0 to
+// 143 are drawn: the scan for objects (mode 2), the drawing (mode 3, see
+// pixels.npk), and a rest until the line ends (mode 0). The last ten are VBlank
+// (mode 1).
+//
+// WHERE THE CPU STANDS IN AN M-CYCLE of four dots. A read by the CPU sees what
+// all four have done. A write lands between the third and the fourth. An
+// interrupt is taken by a running CPU after any of the four, but it wakes one in
+// HALT only if it comes on the first two, and otherwise an M-cycle later. No
+// document says any of this. It's the one arrangement found that agrees with both
+// mooneye's PPU tests, which wait for the screen in HALT and then read, and the
+// Mealybug Tearoom tests, which wait in a row of NOPs and then write.
+//
+// Written from the Pan Docs ("LCD Status Registers", "LCD Control", "OAM
+// Corruption Bug", the power-up sequence), Antonio Niño Díaz's "The Cycle-Accurate
+// Game Boy Docs" (LY, LYC and STAT dot by dot) and the expectations written in
+// mooneye's `lcdon_timing` and `lcdon_write_timing`.
+
+mod:ppu;
+
+use "./pixels.npk".*;
+
+// The interrupts it requests, as bits of IF.
+pub fixed uint8:VBLANK = 01hexu8;
+pub fixed uint8:STAT   = 02hexu8;
+
+// STAT's enable bits, and the conditions that go with them.
+fixed uint8:IN_HBLANK = 08hexu8;
+fixed uint8:IN_VBLANK = 10hexu8;
+fixed uint8:IN_SCAN   = 20hexu8;
+fixed uint8:AT_LYC    = 40hexu8;
+
+fixed int64:DOTS = 456i64;                  // in a line
+fixed int64:LINES = 154i64;
+fixed int64:SCAN = 4i64;                    // the dot mode 2 starts on
+fixed int64:MODE_3 = 84i64;                 // and mode 3
+fixed int64:NOTHING = -1i64;                // what LYC is compared with when it isn't
+
+Rules<int64>:Dot = { $ >= 0i64, $ <= 455i64 };
+Rules<int64>:DotOrEnd = { $ >= 0i64, $ <= 456i64 };
+Rules<int64>:Line = { $ >= 0i64, $ <= 153i64 };
+
+// What's shut to the CPU.
+struct:Shut = { bool:oam_read; bool:oam_write; bool:vram_read; bool:vram_write; };
+
+pub struct:Ppu = {
+    Video:video;
+    Drawing:drawing;
+    limit<Line> int64:line;
+    limit<Dot> int64:dot;           // the next one to run
+    limit<DotOrEnd> int64:quiet;    // nothing happens before this one
+    bool:first_line;                // the line that began when the LCD went on
+    bool:first_frame;               // and its frame, which isn't shown
+    int64:frames;                   // VBlanks since power-on
+
+    uint8:ly;                       // as LY reads
+    uint8:mode;                     // as STAT reads
+    uint8:lyc;
+    int64:compared;                 // what LYC is compared with: LY, but not on every dot
+    bool:match;
+    Shut:shut;
+
+    uint8:enabled;                  // STAT's bits 3 to 6
+    uint8:conditions;               // the ones that hold now, in the same places
+    bool:line_high;                 // the two together: a rise requests the interrupt
+    uint8:requested;                // interrupts requested by the dots run last
+    uint8:unseen;                   // those of them that came too late to end HALT
+    bool:early;                     // the dot running is one of the M-cycle's first two
+};
+
+// The registers and the screen as the DMG's boot ROM leaves them: in the last
+// line of VBlank, with the LCD on.
+pub func:ppu_after_boot = Ppu() never fails {
+    Palette:boot = Palette{ now: 0FChexu8, before: 0u8 };
+    Palette:unset = Palette{ now: 0FFhexu8, before: 0u8 };
+    pass Ppu{
+        video: Video{
+            vram: buffer_new(8192i64), oam: [], screen: buffer_new(WIDTH * HEIGHT),
+            lcdc: 91hexu8, scy: 0u8, scx: 0u8, wy: 0u8, wx: 0u8, bgp: boot, obp0: unset, obp1: unset,
+            repainted: false
+        },
+        drawing: raw drawing_new(),
+        line: 153i64, dot: 400i64, quiet: DOTS, first_line: false, first_frame: false, frames: 0i64,
+        ly: 0u8, mode: 1u8, lyc: 0u8, compared: 0i64, match: true,
+        shut: Shut{ oam_read: false, oam_write: false, vram_read: false, vram_write: false },
+        enabled: 0u8, conditions: IN_VBLANK | AT_LYC, line_high: false,
+        requested: 0u8, unseen: 0u8, early: false
+    };
+};
+
+func:is_on = bool(Ppu->:p) never fails { pass (p.video.lcdc & LCDC_ON) != 0u8; };
+
+// --- interrupts -------------------------------------------------------------------------------
+
+func:request = NIL(Ppu->:p, uint8:line) never fails {
+    p.requested = p.requested | line;
+    if (!p.early) { p.unseen = p.unseen | line; }
+    pass NIL;
+};
+
+// All of STAT's conditions share one line, so one that starts before another
+// ends requests nothing.
+func:settle = NIL(Ppu->:p) never fails {
+    bool:high = (p.conditions & p.enabled) != 0u8;
+    if (high && !p.line_high) { drop request(p, STAT); }
+    p.line_high = high;
+    pass NIL;
+};
+
+// The interrupt for mode 2 is a pulse as the mode starts, not a level that lasts
+// as long as it does. Nothing says so but wilbertpol's `stat_write_if`, where a
+// write to STAT late in mode 2 doesn't set off the quirk in `ppu_write`.
+func:begin_scan = NIL(Ppu->:p) never fails { pass raw mode_condition(p, IN_SCAN); };
+
+func:mode_condition = NIL(Ppu->:p, uint8:which) never fails {
+    p.conditions = (p.conditions & AT_LYC) | which;
+    pass raw settle(p);
+};
+
+func:compare = NIL(Ppu->:p, int64:against) never fails {
+    p.compared = against;
+    p.match = (p.lyc => int64) == against;
+    p.conditions = (p.conditions & ~AT_LYC) | (is (p.match) : AT_LYC : 0u8);
+    pass raw settle(p);
+};
+
+// --- a line, dot by dot --------------------------------------------------------------------------
+
+// The start of a line. LY changes at once, the rest four dots later: until then
+// STAT says mode 0, LYC matches nothing, and OAM can be written but not read.
+func:begin_drawn = NIL(Ppu->:p, int64:dot) never fails {
+    pick (dot) {
+        (0i64) {
+            p.mode = 0u8;
+            p.shut.oam_read = true;
+            // LY has been 0 since the last line of VBlank, and LYC goes on matching it.
+            if (p.line != 0i64) { p.ly = p.line =>! uint8; drop compare(p, NOTHING); }
+        },
+        // The interrupt for mode 2 is ahead of STAT, but not on line 0.
+        (2i64) { if (p.line != 0i64) { drop begin_scan(p); } },
+        (4i64) {
+            p.mode = 2u8;
+            p.shut.oam_write = true;
+            drop drawing_line(@p.drawing, @p.video, p.line);
+            drop compare(p, p.line);
+        },
+        (6i64) { if (p.line == 0i64) { drop begin_scan(p); } else { drop mode_condition(p, 0u8); } },
+        (10i64) { if (p.line == 0i64) { drop mode_condition(p, 0u8); } },
+        (*) { }
+    }
+    pass NIL;
+};
+
+func:begin_vblank = NIL(Ppu->:p, int64:dot) never fails {
+    pick (dot) {
+        (0i64) {
+            p.ly = p.line =>! uint8;
+            p.mode = is (p.line == 144i64) : 0u8 : 1u8;
+            drop compare(p, NOTHING);
+        },
+        // Line 144 starts as one that's drawn does, with the interrupt for mode 2.
+        (2i64) { if (p.line == 144i64) { drop begin_scan(p); } },
+        (4i64) {
+            drop compare(p, p.line);
+            if (p.line == 144i64) {
+                p.mode = 1u8;
+                p.frames = p.frames +% 1i64;
+                drop drawing_frame(@p.drawing);
+                drop request(p, VBLANK);
+                drop mode_condition(p, IN_SCAN | IN_VBLANK);
+            }
+            if (p.line == 153i64) { p.ly = 0u8; }       // it reads 153 for only four dots
+        },
+        (6i64) { if (p.line == 144i64) { drop mode_condition(p, IN_VBLANK); } },
+        (8i64) {
+            if (p.line == 153i64) { drop compare(p, NOTHING); }
+        },
+        (12i64) {
+            if (p.line == 153i64) { drop compare(p, 0i64); }
+            p.quiet = DOTS;
+        },
+        (*) { }
+    }
+    pass NIL;
+};
+
+// Mode 2, up to the first dot of mode 3. `oam_taken` says that the OAM DMA is at
+// work, and then the scan finds nothing.
+func:scan = NIL(Ppu->:p, int64:dot, bool:oam_taken) never fails
+    requires dot >= 0i64 && dot <= MODE_3
+{
+    if (dot == MODE_3) {
+        p.mode = 3u8;
+        p.first_line = false;
+        p.shut = Shut{ oam_read: true, oam_write: true, vram_read: true, vram_write: true };
+        pass raw mode_condition(p, 0u8);
+    }
+    // An object every two dots.
+    int64:n = (dot - SCAN) >> 1i64;
+    if ((dot & 1i64) == 1i64 && !oam_taken && !p.first_line && n >= 0i64 && n < OBJECTS) {
+        drop drawing_scan(@p.drawing, @p.video, n);
+    }
+    // The two memories aren't shut together, nor for reading and writing alike.
+    if (dot == MODE_3 - 4i64) { p.shut.oam_write = false; p.shut.vram_read = !p.first_line; }
+    if (dot == MODE_3 - 1i64) { drop drawing_start(@p.drawing); }
+    pass NIL;
+};
+
+func:begin_hblank = NIL(Ppu->:p) never fails {
+    p.mode = 0u8;
+    p.shut = Shut{ oam_read: false, oam_write: false, vram_read: false, vram_write: false };
+    pass NIL;
+};
+
+func:one_dot = NIL(Ppu->:p, bool:oam_taken) never fails {
+    int64:dot = p.dot;
+    drop show(@p.drawing, @p.video);
+    if (p.line >= HEIGHT) { drop begin_vblank(p, dot); }
+    else {
+        if (dot < 12i64) { drop begin_drawn(p, dot); }
+        if (dot <= MODE_3) { drop scan(p, dot, oam_taken); }
+        else if (!p.drawing.busy) {
+            // The last pixel has been shown. The interrupt for mode 0 is a dot behind it.
+            drop mode_condition(p, IN_HBLANK);
+            p.quiet = DOTS;
+        }
+        if (p.drawing.busy) {
+            if (raw draw(@p.drawing, @p.video)) { drop begin_hblank(p); }
+        }
+    }
+    pass raw go_to(p, dot + 1i64);
+};
+
+func:go_to = NIL(Ppu->:p, int64:dot) never fails
+    requires dot >= 0i64 && dot <= DOTS
+{
+    if (dot < DOTS) { p.dot = dot; pass NIL; }
+    p.dot = 0i64;
+    p.quiet = 0i64;
+    int64:line = p.line;
+    if (line < LINES - 1i64) { p.line = line + 1i64; pass NIL; }
+    p.line = 0i64;
+    p.first_frame = false;
+    p.drawing.unshown = false;
+    pass NIL;
+};
+
+// `heard` is how many of these dots come in time to wake a CPU in HALT.
+func:run = NIL(Ppu->:p, int64:dots, int64:heard, bool:oam_taken) never fails
+    requires dots >= 0i64 && dots <= 4i64
+{
+    p.requested = 0u8;
+    if (!(raw is_on(p))) { pass NIL; }
+    int64:to = p.dot + dots;
+    if (to <= p.quiet) { pass raw go_to(p, to); }
+    for (int64:i in 0i64...dots) {
+        p.early = i < heard;
+        drop one_dot(p, oam_taken);
+    }
+    pass NIL;
+};
+
+// An M-cycle's first three dots, and after what the CPU writes in it, the fourth.
+// Both leave the interrupts they request in `requested`.
+pub func:ppu_three_dots = NIL(Ppu->:p, bool:oam_taken) never fails {
+    p.unseen = 0u8;
+    pass raw run(p, 3i64, 2i64, oam_taken);
+};
+
+pub func:ppu_fourth_dot = NIL(Ppu->:p, bool:oam_taken) never fails {
+    pass raw run(p, 1i64, 0i64, oam_taken);
+};
+
+// --- on and off --------------------------------------------------------------------------------------
+
+// The LCD goes on seven dots into line 0 and with no scan: STAT says mode 0 up to
+// mode 3, and no object is found. Nothing is shown until the frame after.
+func:switch_on = NIL(Ppu->:p) never fails {
+    p.line = 0i64;
+    p.dot = 7i64;
+    p.quiet = 0i64;
+    p.first_line = true;
+    p.first_frame = true;
+    p.drawing.unshown = true;
+    drop drawing_frame(@p.drawing);
+    drop drawing_line(@p.drawing, @p.video, 0i64);
+    pass raw compare(p, 0i64);
+};
+
+// Everything opens and the screen is blank. LYC's match stays as it was: what
+// compares it has stopped too.
+func:switch_off = NIL(Ppu->:p) never fails {
+    p.ly = 0u8;
+    p.mode = 0u8;
+    p.shut = Shut{ oam_read: false, oam_write: false, vram_read: false, vram_write: false };
+    drop drawing_stop(@p.drawing, @p.video);
+    drop mode_condition(p, 0u8);
+    for (int64:i in 0i64...p.video.screen.len) { p.video.screen[i] = 0u8; }
+    pass NIL;
+};
+
+// --- the registers --------------------------------------------------------------------------------------
+
+pub func:ppu_read = uint8(Ppu->:p, uint16:addr) never fails {
+    pick (addr) {
+        (0FF40hex) { pass p.video.lcdc; },
+        (0FF41hex) { pass 80hexu8 | p.enabled | (is (p.match) : 4u8 : 0u8) | p.mode; },
+        (0FF42hex) { pass p.video.scy; },
+        (0FF43hex) { pass p.video.scx; },
+        (0FF44hex) { pass p.ly; },
+        (0FF45hex) { pass p.lyc; },
+        (0FF47hex) { pass p.video.bgp.now; },
+        (0FF48hex) { pass p.video.obp0.now; },
+        (0FF49hex) { pass p.video.obp1.now; },
+        (0FF4Ahex) { pass p.video.wy; },
+        (0FF4Bhex) { pass p.video.wx; },
+        (*)        { pass 0FFhexu8; }
+    }
+};
+
+// While a line is being drawn, a palette's old value lasts a dot longer.
+func:repaint = NIL(Ppu->:p, Palette->:which, uint8:v) never fails {
+    if (p.drawing.busy) { which.before = which.now; p.video.repainted = true; }
+    which.now = v;
+    pass NIL;
+};
+
+// The interrupts that a write requests are left in `requested`.
+pub func:ppu_write = NIL(Ppu->:p, uint16:addr, uint8:v) never fails {
+    p.requested = 0u8;
+    bool:lit = raw is_on(p);
+    pick (addr) {
+        (0FF40hex) {
+            p.video.lcdc = v;
+            bool:light = (v & LCDC_ON) != 0u8;
+            if (lit && !light) { drop switch_off(p); }
+            if (!lit && light) { drop switch_on(p); }
+        },
+        (0FF41hex) {
+            // The DMG's quirk: for a moment every condition is enabled.
+            if (lit) { p.enabled = 78hexu8; drop settle(p); }
+            p.enabled = v & 78hexu8;
+            if (lit) { drop settle(p); }
+        },
+        (0FF42hex) { p.video.scy = v; },
+        (0FF43hex) { p.video.scx = v; },
+        (0FF45hex) { p.lyc = v; if (lit) { drop compare(p, p.compared); } },
+        (0FF47hex) { drop repaint(p, @p.video.bgp, v); },
+        (0FF48hex) { drop repaint(p, @p.video.obp0, v); },
+        (0FF49hex) { drop repaint(p, @p.video.obp1, v); },
+        (0FF4Ahex) { p.video.wy = v; },
+        (0FF4Bhex) { p.video.wx = v; },
+        (*)        { }
+    }
+    pass NIL;
+};
+
+// --- the OAM corruption bug --------------------------------------------------------------------------------
+
+// What the CPU does to OAM, or to the address bus with an address in OAM on it.
+pub enum:Strain = { Read; Write; ReadAndCount; };
+
+Rules<int64>:Row = { $ >= 0i64, $ <= 19i64 };
+Rules<int64>:Word = { $ >= 0i64, $ <= 3i64 };
+
+func:word_at = uint16(Ppu->:p, limit<Row> int64:row, limit<Word> int64:n) never fails {
+    int64:at = row * 8i64 + n * 2i64;
+    pass ((p.video.oam[at] => uint16) << 8u16) | (p.video.oam[at + 1i64] => uint16);
+};
+
+func:put_word = NIL(Ppu->:p, limit<Row> int64:row, limit<Word> int64:n, uint16:v) never fails {
+    int64:at = row * 8i64 + n * 2i64;
+    p.video.oam[at] = (v >> 8u16) =>! uint8;
+    p.video.oam[at + 1i64] = v =>! uint8;
+    pass NIL;
+};
+
+func:copy_row = NIL(Ppu->:p, limit<Row> int64:from, limit<Row> int64:to) never fails {
+    for (int64:n in 0i64..3i64) { drop put_word(p, to, n, raw word_at(p, from, n)); }
+    pass NIL;
+};
+
+// In mode 2 the PPU reads OAM a row of eight bytes at a time, one each M-cycle.
+// If the CPU gets in its way, the row it's at is overwritten with a mix of
+// itself and the row before. The Pan Docs give the formulas.
+pub func:ppu_strain = NIL(Ppu->:p, Strain:how) never fails {
+    if (!(raw is_on(p)) || p.line >= HEIGHT || p.first_line) { pass NIL; }
+    int64:row = (p.dot - 3i64) >> 2i64;
+    if (row < 1i64 || row > 19i64) { pass NIL; }
+    bool:counting = how == Strain.ReadAndCount;
+    if (counting && row >= 4i64 && row < 19i64) {
+        uint16:a = raw word_at(p, row - 2i64, 0i64);
+        uint16:b = raw word_at(p, row - 1i64, 0i64);
+        uint16:c = raw word_at(p, row, 0i64);
+        uint16:d = raw word_at(p, row - 1i64, 2i64);
+        drop put_word(p, row - 1i64, 0i64, (b & (a | c | d)) | (a & c & d));
+        drop copy_row(p, row - 1i64, row);
+        drop copy_row(p, row - 1i64, row - 2i64);
+    }
+    uint16:a = raw word_at(p, row, 0i64);
+    uint16:b = raw word_at(p, row - 1i64, 0i64);
+    uint16:c = raw word_at(p, row - 1i64, 2i64);
+    drop copy_row(p, row - 1i64, row);
+    drop put_word(p, row, 0i64, is (how == Strain.Write) : ((a ^ c) & (b ^ c)) ^ c : b | (a & c));
+    pass NIL;
+};
+
+// --- what the boot ROM leaves on the screen --------------------------------------------------------------------
+
+// The small (R) beside the logo, as it's seen in the Mealybug tests' pictures,
+// some of which use its tile.
+fixed uint8[8]:REGISTERED = [3Chexu8, 42hexu8, 0B9hexu8, 0A5hexu8, 0B9hexu8, 0A5hexu8, 42hexu8, 3Chexu8];
+
+// Four bits, each made two wide.
+func:widened = uint8(uint8:four) pure never fails {
+    uint8:b = four & 0Fhexu8;
+    b = (b | (b << 2u8)) & 33hexu8;
+    b = (b | (b << 1u8)) & 55hexu8;
+    pass b | (b << 1u8);
+};
+
+// The logo, at twice its size, from the cartridge's own header: tiles 1 to 24, in
+// two rows of twelve. The (R) is tile 25, and tile 0 stays blank.
+pub func:ppu_show_logo = NIL(Ppu->:p, buffer->:rom) never fails {
+    int64:at = 16i64;
+    for (int64:i in 0104hexi64..0133hexi64) {
+        uint8:b = (<-rom)[i];
+        for (int64:half in 0i64..1i64) {
+            uint8:line = raw widened(is (half == 0i64) : b >> 4u8 : b);
+            p.video.vram[at] = line;
+            p.video.vram[at +% 2i64] = line;
+            at = at +% 4i64;
+        }
+    }
+    for (int64:i in 0i64..7i64) { p.video.vram[190hexi64 + i * 2i64] = REGISTERED[i]; }
+    for (int64:i in 0i64..11i64) {
+        p.video.vram[1904hexi64 + i] = (i + 1i64) =>! uint8;
+        p.video.vram[1924hexi64 + i] = (i + 13i64) =>! uint8;
+    }
+    p.video.vram[1910hexi64] = 25u8;
+    pass NIL;
+};

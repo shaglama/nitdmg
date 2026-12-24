@@ -43,17 +43,19 @@ if [ "${1:-}" = --one ]; then
     # caught isn't tried on the next.
     try() {
         [ -z "$by" ] || return 0
-        "$dir/scripts/build.sh" "$1.npk" >> "$dir/log" 2>&1 ||
+        [ -x "$dir/build/$(basename "$1")" ] || "$dir/scripts/build.sh" "$1.npk" >> "$dir/log" 2>&1 ||
             { say "DOESN'T BUILD $line"; exit 0; }
         name=$2; shift 2
-        timeout 120 "$@" > "$dir/out.txt" 2>&1 || by=$name
+        timeout 150 "$@" > "$dir/out.txt" 2>&1 || by=$name
     }
     if [ "$2" = cpu ]; then
         try tests/cpu/control "the CPU's own tests" "$dir/build/control"
         try tests/cpu/sst "the test set" "$dir/build/sst" tests/vendor/sm83/v1
     else
         try tests/machine/parts "the machine's own tests" "$dir/build/parts"
-        try run/nitdmg "the test ROMs" "$dir/scripts/roms.sh"
+        for set in mealybug mooneye blargg rtc3test acid2; do
+            try run/nitdmg "$set" "$dir/scripts/roms.sh" build/nitdmg "$set"
+        done
         try tests/cpu/control "the CPU's own tests" "$dir/build/control"
     fi
     if [ -n "$by" ]; then say "caught by $by: $line"; else say "MISSED: $line"; fi

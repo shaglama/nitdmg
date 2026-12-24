@@ -1,0 +1,473 @@
+// The drawing of one line: the part of the PPU that is at work in mode 3.
+//
+// It's a pipe. The BACKGROUND FETCHER reads a tile's number and then its two
+// bytes, two dots each, and has eight pixels ready when the last eight have
+// gone. The SHIFTER lets one pixel out on each dot, for x = 0 to 167. The first
+// eight are left of the screen: that's where an object slides in, or a scrolled
+// tile. THREE THINGS HOLD THE SHIFTER UP, and mode 3 is longer by as much:
+//
+//   - SCX's low three bits: that many dots pass at x = 0 before it starts
+//   - an object: it waits for the fetcher to finish, then takes six dots
+//   - the window: the fetcher starts over, and that's six dots
+//
+// THE REGISTERS ARE READ WHEN THEY'RE USED, never kept for the line. A program
+// that writes one in the middle of a line changes what's drawn from there on, and
+// a byte that lands between two reads of the fetcher gives half a tile of each.
+//
+// Written from the Pan Docs ("Rendering overview", "Pixel FIFO", "Window
+// behavior", "OAM"). On which dot each register is read, and what happens at the
+// edges, the Pan Docs don't say. That comes from the Mealybug Tearoom tests: from
+// their source, which says when each write is made, and from their pictures of
+// what a DMG then shows. Those places are marked MEALYBUG.
+
+mod:pixels;
+
+pub fixed int64:WIDTH = 160i64;
+pub fixed int64:HEIGHT = 144i64;
+pub fixed int64:OBJECTS = 40i64;
+fixed int64:MOST_ON_A_LINE = 10i64;
+
+// LCDC, the bits that matter here.
+pub fixed uint8:LCDC_BG       = 01hexu8;    // the background and the window aren't white
+pub fixed uint8:LCDC_OBJ      = 02hexu8;    // objects are drawn
+pub fixed uint8:LCDC_TALL     = 04hexu8;    // and are two tiles high
+pub fixed uint8:LCDC_BG_MAP   = 08hexu8;    // the background's map is at 9C00, not 9800
+pub fixed uint8:LCDC_TILES    = 10hexu8;    // tiles are at 8000, not 8800
+pub fixed uint8:LCDC_WINDOW   = 20hexu8;    // the window is drawn
+pub fixed uint8:LCDC_WIN_MAP  = 40hexu8;    // its map is at 9C00, not 9800
+pub fixed uint8:LCDC_ON       = 80hexu8;
+
+// An object's flags.
+fixed uint8:BEHIND     = 80hexu8;
+fixed uint8:FLIP_Y     = 40hexu8;
+fixed uint8:FLIP_X     = 20hexu8;
+fixed uint8:SECOND     = 10hexu8;           // the palette is OBP1, not OBP0
+
+fixed uint8:TOP = 80hexu8;                  // the shifters let their top bit out
+fixed uint8:LAST = 167u8;                   // the x of the last pixel
+fixed uint8:FETCHED = 6u8;                  // dots in a fetch
+
+pub struct:Palette = {
+    uint8:now;
+    uint8:before;                   // what it was until the last dot, and 0 after that
+};
+
+// What the CPU and the drawing both reach.
+pub struct:Video = {
+    buffer:vram;                    // 8 KiB
+    uint8[160]:oam;
+    buffer:screen;                  // WIDTH by HEIGHT shades, 0 the lightest and 3 the darkest
+    uint8:lcdc;
+    uint8:scy;
+    uint8:scx;
+    uint8:wy;
+    uint8:wx;
+    Palette:bgp;
+    Palette:obp0;
+    Palette:obp1;
+    bool:repainted;                 // one of the three has a `before`
+};
+
+Rules<int64>:InOam = { $ >= 0i64, $ <= 156i64 };
+Rules<int64>:Count = { $ >= 0i64, $ <= 10i64 };
+Rules<int64>:Line = { $ >= 0i64, $ <= 153i64 };
+
+// An object that the scan has found on this line.
+struct:Found = { uint8:x; limit<InOam> int64:at; bool:drawn; };
+
+// Eight pixels on their way out.
+struct:Row = { uint8:low; uint8:high; };
+
+// The object pixels on their way out, with the flags of each.
+struct:ObjectRow = { uint8:low; uint8:high; uint8:second; uint8:behind; };
+
+// A pixel that has left the shifter and not reached the screen yet.
+enum:Source = { None; Background; Object; SecondObject; };
+struct:Pixel = { Source:from; uint8:colour; uint8:under; int64:at; bool:leftmost; };
+
+pub struct:Drawing = {
+    limit<Line> int64:line;
+    bool:unshown;                   // nothing goes to the screen
+    bool:busy;                      // from the start of mode 3 to the last pixel
+
+    // the objects
+    limit<Count> int64:found;
+    Found[10]:objects;
+    int64:next;                     // the next one to come, or -1
+    uint8:taken;                    // dots spent fetching it
+    uint8:object_low;               // its first byte
+    ObjectRow:over;
+
+    // the background fetcher and the shifter
+    uint8:x;                        // of the pixel that goes next
+    uint8:gone;                     // pixels that have gone from the row
+    bool:scrolled;                  // SCX's low bits are dealt with
+    bool:flowing;                   // the shifter has something to shift
+    uint8:step;                     // dots into the fetch
+    uint8:tile;
+    Row:ready;
+    Row:row;
+
+    // the window
+    bool:reached;                   // WY was LY on this line or one before it
+    bool:reached_lit;               // and the window was on then
+    bool:inside;                    // the fetcher is reading the window
+    bool:carried;                   // the window opened too late, and is the next line's
+    uint8:window_row;
+    uint8:window_tile;
+    uint8:late_chance;              // dots left in which it can still open
+    bool:blank_dot;                 // the next pixel is colour 0 and out of nowhere
+
+    Pixel:leaving;
+};
+
+func:off_screen = Pixel() never fails {
+    pass Pixel{ from: Source.None, colour: 0u8, under: 0u8, at: 0i64, leftmost: false };
+};
+
+pub func:drawing_new = Drawing() never fails {
+    pass Drawing{
+        line: 0i64, unshown: false, busy: false,
+        found: 0i64, objects: [], next: -1i64, taken: 0u8, object_low: 0u8,
+        over: ObjectRow{ low: 0u8, high: 0u8, second: 0u8, behind: 0u8 },
+        x: 0u8, gone: 0u8, scrolled: false, flowing: false, step: 0u8, tile: 0u8,
+        ready: Row{ low: 0u8, high: 0u8 }, row: Row{ low: 0u8, high: 0u8 },
+        reached: false, reached_lit: false, inside: false, carried: false, window_row: 0FFhexu8, window_tile: 0u8,
+        late_chance: 0u8, blank_dot: false,
+        leaving: raw off_screen()
+    };
+};
+
+func:has = bool(Video->:v, uint8:bit) never fails { pass (v.lcdc & bit) != 0u8; };
+
+// --- before the line -----------------------------------------------------------------------
+
+// A new frame: the window starts from its top, and WY has to be reached again.
+pub func:drawing_frame = NIL(Drawing->:d) never fails {
+    d.reached = false;
+    d.reached_lit = false;
+    d.carried = false;
+    d.window_row = 0FFhexu8;            // the first row it opens on is 0
+    pass NIL;
+};
+
+// Mode 2 begins.
+pub func:drawing_line = NIL(Drawing->:d, Video->:v, int64:line) never fails
+    requires line >= 0i64 && line <= 153i64
+{
+    d.line = line;
+    d.found = 0i64;
+    if ((v.wy => int64) == line) {
+        d.reached = true;
+        d.reached_lit = raw has(v, LCDC_WINDOW);
+    }
+    pass NIL;
+};
+
+func:height = int64(Video->:v) never fails { pass is (raw has(v, LCDC_TALL)) : 16i64 : 8i64; };
+
+// The scan of mode 2 looks at object `n`. An object off to the side still counts
+// as one of the line's ten.
+pub func:drawing_scan = NIL(Drawing->:d, Video->:v, int64:n) never fails
+    requires n >= 0i64 && n < OBJECTS
+{
+    int64:slot = d.found;
+    if (slot >= MOST_ON_A_LINE) { pass NIL; }
+    int64:row = d.line + 16i64 - (v.oam[n * 4i64] => int64);
+    if (row < 0i64 || row >= raw height(v)) { pass NIL; }
+    d.objects[slot] = Found{ x: v.oam[n * 4i64 + 1i64], at: n * 4i64, drawn: false };
+    d.found = slot + 1i64;
+    pass NIL;
+};
+
+// The leftmost object still to come, and of two at the same x the one that's
+// first in OAM. Those that x has passed were off when it did.
+func:choose = NIL(Drawing->:d) never fails {
+    d.next = -1i64;
+    int64:n = d.found;
+    uint8:best = 0u8;
+    for (int64:i in 0i64...n) {
+        Found:o = d.objects[i];
+        if (!o.drawn && o.x >= d.x && (d.next < 0i64 || o.x < best)) { d.next = i; best = o.x; }
+    }
+    pass NIL;
+};
+
+// Mode 3 begins.
+pub func:drawing_start = NIL(Drawing->:d) never fails {
+    d.busy = true;
+    d.taken = 0u8;
+    d.over = ObjectRow{ low: 0u8, high: 0u8, second: 0u8, behind: 0u8 };
+    d.x = 0u8;
+    d.gone = 0u8;
+    d.scrolled = false;
+    d.flowing = false;
+    d.step = 0u8;
+    d.inside = d.carried;
+    d.window_tile = 0FFhexu8;           // the fetch that's left of the screen doesn't count
+    d.late_chance = 0u8;
+    d.blank_dot = false;
+    drop choose(d);
+    pass NIL;
+};
+
+// The LCD goes off.
+pub func:drawing_stop = NIL(Drawing->:d, Video->:v) never fails {
+    d.busy = false;
+    d.leaving = raw off_screen();
+    drop settle_palettes(v);
+    pass NIL;
+};
+
+// --- the background and the window -------------------------------------------------------------
+
+func:map_at = int64(Video->:v, uint8:bit, uint8:column, uint8:row) never fails {
+    int64:base = is (raw has(v, bit)) : 1C00hexi64 : 1800hexi64;
+    pass base | (((row & 1Fhexu8) => int64) << 5i64) | ((column & 1Fhexu8) => int64);
+};
+
+// The row of pixels, counted from the top of the map.
+func:map_row = uint8(Drawing->:d, Video->:v) never fails {
+    if (d.inside) { pass d.window_row; }
+    pass (d.line =>! uint8) +% v.scy;
+};
+
+func:tile_byte = uint8(Drawing->:d, Video->:v, int64:plane) never fails
+    requires plane >= 0i64 && plane <= 1i64
+{
+    int64:at = ((d.tile => int64) << 4i64) | (((raw map_row(d, v) & 7u8) => int64) << 1i64) | plane;
+    if (!(raw has(v, LCDC_TILES)) && d.tile < 80hexu8) { at = at | 1000hexi64; }
+    pass v.vram[at];
+};
+
+// One dot of a fetch. MEALYBUG: the reads are on the second dot of each pair,
+// and SCY and the tiles' place are read again for each byte.
+func:fetch = NIL(Drawing->:d, Video->:v) never fails {
+    pick (d.step) {
+        (1u8) {
+            // With the window switched off it's the background again from here, on
+            // the tile that this x falls in.
+            if (!(raw has(v, LCDC_WINDOW))) { d.inside = false; }
+            uint8:row = raw map_row(d, v) >> 3u8;
+            if (d.inside) { d.tile = v.vram[raw map_at(v, LCDC_WIN_MAP, d.window_tile, row)]; }
+            else { d.tile = v.vram[raw map_at(v, LCDC_BG_MAP, (d.x +% v.scx) >> 3u8, row)]; }
+        },
+        (3u8) { d.ready.low = raw tile_byte(d, v, 0i64); },
+        (5u8) { d.ready.high = raw tile_byte(d, v, 1i64); },
+        (*)   { }
+    }
+    if (d.step < FETCHED) { d.step = d.step +% 1u8; }
+    pass NIL;
+};
+
+// The row that's ready goes into the shifter, and the next fetch can start.
+func:load = NIL(Drawing->:d) never fails {
+    d.row = d.ready;
+    d.gone = 0u8;
+    d.step = 0u8;
+    d.window_tile = d.window_tile +% 1u8;
+    pass NIL;
+};
+
+func:shift = NIL(Drawing->:d) never fails {
+    d.row.low = d.row.low << 1u8;
+    d.row.high = d.row.high << 1u8;
+    d.gone = d.gone +% 1u8;
+    if (d.gone >= 8u8) { drop load(d); }
+    pass NIL;
+};
+
+// The window begins with the next pixel. Its rows are counted by how often it
+// has been opened, not by the line.
+func:open_window = NIL(Drawing->:d) never fails {
+    d.inside = true;
+    d.window_row = d.window_row +% 1u8;
+    d.window_tile = 0u8;
+    d.step = 0u8;
+    d.flowing = false;
+    d.late_chance = 0u8;
+    pass NIL;
+};
+
+// --- the objects ---------------------------------------------------------------------------------
+
+func:mirrored = uint8(uint8:b) pure never fails {
+    uint8:v = (b << 4u8) | (b >> 4u8);
+    v = ((v & 33hexu8) << 2u8) | ((v >> 2u8) & 33hexu8);
+    pass ((v & 55hexu8) << 1u8) | ((v >> 1u8) & 55hexu8);
+};
+
+// A byte of the object at `at` in OAM. LCDC says how tall it is each time.
+func:object_byte = uint8(Drawing->:d, Video->:v, int64:at, int64:plane) never fails
+    requires at >= 0i64 && at <= 156i64 && plane >= 0i64 && plane <= 1i64
+{
+    uint8:flags = v.oam[at + 3i64];
+    uint8:row = (d.line =>! uint8) +% 16u8 -% v.oam[at];
+    if ((flags & FLIP_Y) != 0u8) { row = ~row; }
+    uint8:tile = v.oam[at + 2i64];
+    if (raw has(v, LCDC_TALL)) { tile = (tile & 0FEhexu8) | ((row >> 3u8) & 1u8); }
+    uint8:b = v.vram[((tile => int64) << 4i64) | (((row & 7u8) => int64) << 1i64) | plane];
+    pass is ((flags & FLIP_X) != 0u8) : raw mirrored(b) : b;
+};
+
+// Its pixels go in where no earlier object's pixel is. The one further left was
+// fetched earlier, and so was the one that's first in OAM.
+func:put_object = NIL(Drawing->:d, Video->:v, int64:at) never fails
+    requires at >= 0i64 && at <= 156i64
+{
+    uint8:low = d.object_low;
+    uint8:high = raw object_byte(d, v, at, 1i64);
+    uint8:flags = v.oam[at + 3i64];
+    uint8:free = (low | high) & ~(d.over.low | d.over.high);
+    d.over.low = d.over.low | (low & free);
+    d.over.high = d.over.high | (high & free);
+    if ((flags & SECOND) != 0u8) { d.over.second = d.over.second | free; }
+    if ((flags & BEHIND) != 0u8) { d.over.behind = d.over.behind | free; }
+    pass NIL;
+};
+
+// Is the shifter held up on this dot for an object? `fetched` says how far the
+// background fetcher was when the dot began.
+//
+// MEALYBUG: each byte is read as the dot after its two begins, so a write to LCDC
+// that comes between the two dots counts. The same goes for objects being switched
+// off: the shifter then makes up the dot that it has just lost.
+func:held = bool(Drawing->:d, Video->:v, uint8:fetched) never fails {
+    int64:i = d.next;
+    if (i < 0i64 || i >= MOST_ON_A_LINE) { pass false; }
+    int64:at = d.objects[i].at;
+    if (d.taken == 4u8) { d.object_low = raw object_byte(d, v, at, 0i64); }
+    if (d.taken == 6u8) {
+        drop put_object(d, v, at);
+        d.objects[i].drawn = true;
+        d.taken = 0u8;
+        drop choose(d);
+        i = d.next;
+        if (i < 0i64 || i >= MOST_ON_A_LINE) { pass false; }
+    }
+    if (d.objects[i].x != d.x) { pass false; }
+    if (!(raw has(v, LCDC_OBJ))) {
+        if (d.taken != 0u8) { d.taken = 0u8; drop advance(d, v); drop show(d, v); }
+        pass false;
+    }
+    if (fetched >= 5u8) { d.taken = d.taken +% 1u8; }
+    pass true;
+};
+
+// --- the pixels ------------------------------------------------------------------------------------
+
+func:shade = uint8(Palette:p, uint8:colour) pure never fails {
+    pass ((p.now | p.before) >> ((colour & 3u8) << 1u8)) & 3u8;
+};
+
+func:two_bits = uint8(uint8:low, uint8:high) pure never fails {
+    pass ((high >> 6u8) & 2u8) | (low >> 7u8);
+};
+
+// A pixel is mixed here and gets its shade on the dot after, in `show`.
+func:let_out = NIL(Drawing->:d, Video->:v) never fails {
+    if (d.x < 8u8 || d.unshown) { pass NIL; }
+    uint8:under = is (d.blank_dot || !(raw has(v, LCDC_BG))) : 0u8 : raw two_bits(d.row.low, d.row.high);
+    uint8:over = is (raw has(v, LCDC_OBJ)) : raw two_bits(d.over.low, d.over.high) : 0u8;
+    bool:behind = under != 0u8 && (d.over.behind & TOP) != 0u8;
+    int64:at = d.line * WIDTH + (d.x => int64) - 8i64;
+    Source:from = Source.Background;
+    if (over != 0u8 && !behind) {
+        from = is ((d.over.second & TOP) != 0u8) : Source.SecondObject : Source.Object;
+    } else { over = under; }
+    d.leaving = Pixel{ from: from, colour: over, under: under, at: at, leftmost: d.x == 8u8 };
+    pass NIL;
+};
+
+func:settle_palettes = NIL(Video->:v) never fails {
+    v.bgp.before = 0u8;
+    v.obp0.before = 0u8;
+    v.obp1.before = 0u8;
+    v.repainted = false;
+    pass NIL;
+};
+
+// The pixel of the dot before gets its shade, and is on the screen.
+//
+// MEALYBUG: a palette that has just been written is, for one dot, the old and
+// the new one ORed together. And LCDC can still switch the objects or the
+// background off under the leftmost pixel of the screen, a dot late.
+pub func:show = NIL(Drawing->:d, Video->:v) never fails {
+    Pixel:p = d.leaving;
+    if (p.from != Source.None) {
+        if (p.leftmost) {
+            if (p.from != Source.Background && !(raw has(v, LCDC_OBJ))) { p.from = Source.Background; p.colour = p.under; }
+            if (p.from == Source.Background && !(raw has(v, LCDC_BG))) { p.colour = 0u8; }
+        }
+        Palette:palette = pick (p.from) {
+            (Source.Object)       { give v.obp0; },
+            (Source.SecondObject) { give v.obp1; },
+            (Source.Background, Source.None) { give v.bgp; }
+        };
+        v.screen[p.at] = raw shade(palette, p.colour);
+        d.leaving.from = Source.None;
+    }
+    if (v.repainted) { drop settle_palettes(v); }
+    pass NIL;
+};
+
+// One dot of the shifter, with nothing holding it up. The window can open here.
+//
+// It opens when x comes to WX. MEALYBUG: if it's switched off at that dot, it can
+// still open in the two dots after. If instead it's open already, or stays off,
+// and the match falls on the last pixel of a tile, the shifter lets out one pixel
+// of colour 0 that nobody drew, and the rest of the line moves over by one.
+//
+// That the window must have been on when LY came to WY (`reached_lit`) is a guess:
+// without it, a game that never turns its window on would see such a pixel too.
+func:advance = NIL(Drawing->:d, Video->:v) never fails {
+    bool:lit = raw has(v, LCDC_WINDOW);
+    if (d.late_chance != 0u8) {
+        d.late_chance = d.late_chance -% 1u8;
+        if (lit && !d.inside) {
+            drop open_window(d);
+            drop fetch(d, v);
+            pass NIL;
+        }
+    }
+    bool:here = d.reached && d.x == v.wx;
+    if (!d.scrolled && d.gone == (v.scx & 7u8)) { d.scrolled = true; }
+    if (d.scrolled) {
+        drop let_out(d, v);
+        d.over.low = d.over.low << 1u8;
+        d.over.high = d.over.high << 1u8;
+        d.over.second = d.over.second << 1u8;
+        d.over.behind = d.over.behind << 1u8;
+        d.x = d.x +% 1u8;
+    }
+    if (d.blank_dot) { d.blank_dot = false; }
+    else {
+        drop shift(d);
+        d.blank_dot = here && d.scrolled && d.gone == 0u8 && (d.inside || (!lit && d.reached_lit));
+    }
+    if (here && (!d.inside || d.carried)) {
+        d.carried = false;
+        if (lit) { drop open_window(d); } else { d.late_chance = 2u8; }
+    }
+    pass NIL;
+};
+
+// One dot of mode 3. True on the dot of the last pixel, when mode 0 begins.
+pub func:draw = bool(Drawing->:d, Video->:v) never fails {
+    uint8:fetched = d.step;
+    drop fetch(d, v);
+    if (!d.flowing) {
+        // At the start of a line the first tile is fetched twice: this one is only
+        // for the eight pixels left of the screen.
+        if (d.step == FETCHED) { drop load(d); d.flowing = true; }
+        if (d.x != LAST) { pass false; }
+    }
+    if (raw held(d, v, fetched)) { pass false; }
+    if (d.x != LAST) { drop advance(d, v); pass false; }
+    drop let_out(d, v);
+    // The Pan Docs: with WX = 166 the window opens just as the line ends, and then
+    // it's there for the whole of the next one.
+    d.carried = d.inside && !d.flowing;
+    d.busy = false;
+    pass true;
+};

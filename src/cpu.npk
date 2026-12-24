@@ -123,8 +123,9 @@ func:set16 = NIL(Cpu->:c, uint8:which, uint16:v) never fails {
 };
 
 // The address of LD (rr), A and LD A, (rr): BC, DE, HL then HL up, HL then HL down.
-func:pointer = uint16(Cpu->:c, uint8:which) never fails {
+func:pointer<B: Bus> = uint16(Cpu->:c, B->:bus, uint8:which) never fails {
     uint16:at = raw get16(c, is (which < 2u8) : which : 2u8);
+    if (which >= 2u8) { drop bus.counting(at); }
     pick (which) {
         (2u8) { drop set_hl(c, at +% 1u16); },
         (3u8) { drop set_hl(c, at -% 1u16); },
@@ -146,6 +147,7 @@ func:holds = bool(Flags:f, uint8:which) pure never fails {
 // --- fetching, the stack, and jumps --------------------------------------------------
 
 func:fetch8<B: Bus> = uint8(Cpu->:c, B->:bus) never fails {
+    drop bus.counting(c.pc);
     uint8:v = raw bus.read(c.pc);
     c.pc = c.pc +% 1u16;
     pass v;
@@ -165,6 +167,7 @@ func:push8<B: Bus> = NIL(Cpu->:c, B->:bus, uint8:v) never fails {
 
 // An idle M-cycle to move SP, then the high byte, then the low.
 func:push16<B: Bus> = NIL(Cpu->:c, B->:bus, uint16:v) never fails {
+    drop bus.counting(c.sp);
     drop bus.idle();
     drop push8(c, bus, raw high(v));
     drop push8(c, bus, raw low(v));
@@ -172,6 +175,7 @@ func:push16<B: Bus> = NIL(Cpu->:c, B->:bus, uint16:v) never fails {
 };
 
 func:pop16<B: Bus> = uint16(Cpu->:c, B->:bus) never fails {
+    drop bus.counting(c.sp);
     uint8:lo = raw bus.read(c.sp);
     c.sp = c.sp +% 1u16;
     uint8:hi = raw bus.read(c.sp);
@@ -261,11 +265,13 @@ func:execute_cb<B: Bus> = NIL(Cpu->:c, B->:bus, uint8:op) never fails {
     pass NIL;
 };
 
-// HALT. With an interrupt already pending and IME off, the CPU doesn't sleep,
-// and the next fetch fails to move PC: the HALT bug. There's no need to look at
-// IME: had it been on, the interrupt would have been taken in place of the HALT.
+// HALT. It's executed while the next opcode is fetched, and that fetch fails to move
+// PC. If an interrupt is pending by the end of that M-cycle, the CPU doesn't sleep
+// and PC stays where it is: the HALT bug. With IME on it isn't seen as one, but the
+// interrupt's return address is then the HALT, which is run again.
 func:halt<B: Bus> = NIL(Cpu->:c, B->:bus) never fails {
-    if (raw bus.pending() != 0u8) { c.halt_bug = true; }
+    drop bus.idle();
+    if (raw bus.pending() != 0u8) { c.halt_bug = true; c.woken = true; }
     else { c.mode = Mode.Halted; }
     pass NIL;
 };
@@ -308,13 +314,15 @@ func:execute<B: Bus> = NIL(Cpu->:c, B->:bus, uint8:op) never fails {
             uint16:v = raw fetch16(c, bus);
             drop set16(c, pair, v);
         },
-        (02hex, 12hex, 22hex, 32hex) { drop bus.write(raw pointer(c, pair), c.a); },   // LD (rr), A
-        (0Ahex, 1Ahex, 2Ahex, 3Ahex) { c.a = raw bus.read(raw pointer(c, pair)); },    // LD A, (rr)
+        (02hex, 12hex, 22hex, 32hex) { drop bus.write(raw pointer(c, bus, pair), c.a); },   // LD (rr), A
+        (0Ahex, 1Ahex, 2Ahex, 3Ahex) { c.a = raw bus.read(raw pointer(c, bus, pair)); },    // LD A, (rr)
         (03hex, 13hex, 23hex, 33hex) {                                          // INC rr
+            drop bus.counting(raw get16(c, pair));
             drop bus.idle();
             drop set16(c, pair, raw get16(c, pair) +% 1u16);
         },
         (0Bhex, 1Bhex, 2Bhex, 3Bhex) {                                          // DEC rr
+            drop bus.counting(raw get16(c, pair));
             drop bus.idle();
             drop set16(c, pair, raw get16(c, pair) -% 1u16);
         },
@@ -439,6 +447,7 @@ func:interrupt<B: Bus> = NIL(Cpu->:c, B->:bus) never fails {
     if (c.halt_bug) { c.pc = c.pc -% 1u16; c.halt_bug = false; }
     c.ime = false;
     c.ei_delay = false;
+    drop bus.counting(c.sp);
     drop bus.idle();
     drop push8(c, bus, raw high(c.pc));
     uint8:lines = raw bus.pending();
@@ -462,10 +471,11 @@ pub func:cpu_step<B: Bus> = NIL(Cpu->:c, B->:bus) never fails {
         (Mode.Running) { },
         // Asleep in HALT, the CPU has the next opcode's address out all along. The
         // M-cycle in which an interrupt arrives is that opcode's fetch, so waking
-        // costs nothing: it goes on as it would after a row of NOPs.
+        // costs nothing: it goes on as it would after a row of NOPs. (An interrupt
+        // that comes late in an M-cycle counts as the next one's.)
         (Mode.Halted) {
             drop bus.idle();
-            if (raw bus.pending() != 0u8) { c.mode = Mode.Running; c.woken = true; }
+            if (raw bus.waking() != 0u8) { c.mode = Mode.Running; c.woken = true; }
             pass NIL;
         },
         (Mode.Stopped) {
@@ -478,7 +488,7 @@ pub func:cpu_step<B: Bus> = NIL(Cpu->:c, B->:bus) never fails {
 
     uint8:op = 0u8;
     if (c.woken) { op = raw bus.glance(c.pc); c.woken = false; }
-    else { op = raw bus.read(c.pc); }
+    else { drop bus.counting(c.pc); op = raw bus.read(c.pc); }
 
     c.interrupted = c.ime && raw bus.pending() != 0u8;
     if (c.interrupted) {

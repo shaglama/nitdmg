@@ -66,18 +66,18 @@ src/clock.npk :: (c.days & 0FFhexu16) | ==>
 # --- the machine
 src/machine.npk :: m.dma.wait = 2u8; ==> m.dma.wait = 1u8;
 src/machine.npk :: m.dma.wait = 2u8; ==> m.dma.wait = 3u8;
-src/machine.npk ::         if (m.dma.busy) { pass 0FFhexu8; } ==>         
+src/machine.npk :: if (m.dma.busy || m.ppu.shut.oam_read) ==> if (m.ppu.shut.oam_read)        
 src/machine.npk :: if (raw taken(m, addr)) { pass m.dma.byte; } ==> 
 src/machine.npk :: if (raw taken(m, addr)) { pass NIL; } ==> 
 src/machine.npk :: pass m.dma.busy && raw in_vram(addr) == raw in_vram((m.dma.page => uint16) << 8u16); ==> pass m.dma.busy;
-src/machine.npk :: if (!m.dma.busy && at < OAM_SIZE) ==> if (at < OAM_SIZE)
+src/machine.npk :: if (!m.dma.busy && !m.ppu.shut.oam_write ==> if (!m.ppu.shut.oam_write
 src/machine.npk :: m.dma.source = v; m.dma.wait ==> m.dma.source = v; m.dma.page = v; m.dma.wait
-src/machine.npk :: : m.oam[at] : 0u8; ==> : m.oam[at] : 0FFhexu8;
+src/machine.npk :: : m.ppu.video.oam[at] : 0u8; ==> : m.ppu.video.oam[at] : 0FFhexu8;
 src/machine.npk :: pass 0F8hexu8 | m.timer.tac; ==> pass m.timer.tac;
 src/machine.npk :: pass 0E0hexu8 | m.requested; ==> pass m.requested;
 src/machine.npk :: requested: INT_VBLANK, ==> requested: 0u8,
-src/machine.npk :: drop request(m, INT_SERIAL); ==> 
-src/machine.npk :: drop request(m, INT_TIMER); ==> drop request(m, INT_STAT);
+src/machine.npk :: m.late = m.late | INT_SERIAL; ==> 
+src/machine.npk :: m.late = INT_TIMER; ==> m.late = INT_STAT;
 src/machine.npk ::         self.stopped = true; ==>         
 src/machine.npk ::         drop div_reset(@self.timer); ==>         
 src/machine.npk :: { if (raw joyp_write(@m.joypad, v)) { drop request(m, INT_JOYPAD); } } ==> { discard(raw joyp_write(@m.joypad, v)); }
@@ -85,10 +85,85 @@ src/machine.npk :: self.requested & ~(1u8 << (line & 7u8)); ==> 0u8;
 src/machine.npk :: pass self.requested & self.enabled & 1Fhexu8; ==> pass self.requested & self.enabled & 0Fhexu8;
 src/clock.npk ::     if (c.minutes != 60u8) { pass NIL; } ==>     if (c.minutes < 60u8) { pass NIL; }
 # --- waking from HALT, and an interrupt that comes with the fetch
-src/cpu.npk :: c.woken = true; ==> 
+src/cpu.npk :: c.mode = Mode.Running; c.woken = true; ==> c.mode = Mode.Running;
 src/cpu.npk :: if (c.woken) { op = raw bus.glance(c.pc); c.woken = false; } ==> if (c.woken) { op = raw bus.glance(c.pc); }
 # --- how results are read
 run/verdict.npk :: "Failed")) { pass Verdict.Failed; } ==> "Failed")) { pass Verdict.Passed; }
 run/verdict.npk :: && c.l == 34u8 ==> 
 run/nitdmg.npk :: if (v == Verdict.Failed) { exit 1i32; } ==> 
 run/nitdmg.npk :: if (v == Verdict.Running && o.test != Test.None) { exit 3i32; } ==> 
+# --- the screen's memory and registers
+src/machine.npk :: if (raw in_vram(addr) && m.ppu.shut.vram_read) { pass 0FFhexu8; } ==> 
+src/machine.npk :: if (raw in_vram(addr) && m.ppu.shut.vram_write) { pass NIL; } ==> 
+src/machine.npk :: if (m.dma.busy || m.ppu.shut.oam_read) ==> if (m.dma.busy)
+src/machine.npk :: && !m.ppu.shut.oam_write && ==> &&
+src/machine.npk :: self.requested & ~(self.late | self.ppu.unseen) & self.enabled ==> self.requested & ~self.ppu.unseen & self.enabled
+src/machine.npk :: self.requested & ~(self.late | self.ppu.unseen) & self.enabled ==> self.requested & ~self.late & self.enabled
+src/machine.npk ::     drop ppu_show_logo(@ppu, @cart.rom); ==> 
+src/ppu.npk :: pass 80hexu8 | p.enabled ==> pass p.enabled
+src/ppu.npk :: (0FF44hex) { pass p.ly; } ==> (0FF44hex) { pass p.line =>! uint8; }
+src/ppu.npk :: p.enabled = v & 78hexu8; ==> p.enabled = v;
+src/ppu.npk :: if (lit) { p.enabled = 78hexu8; drop settle(p); } ==> 
+src/ppu.npk :: if (lit) { drop compare(p, p.compared); } ==> 
+src/ppu.npk :: if (lit) { drop compare(p, p.compared); } ==> drop compare(p, p.compared);
+src/ppu.npk :: if (p.drawing.busy) { which.before = which.now; p.video.repainted = true; } ==> 
+# --- the timing of a line
+src/ppu.npk :: if (high && !p.line_high) { drop request(p, STAT); } ==> if (high) { drop request(p, STAT); }
+src/ppu.npk :: MODE_3 = 84i64 ==> MODE_3 = 85i64
+src/ppu.npk :: (2i64) { if (p.line != 0i64) { drop begin_scan(p); } } ==> (2i64) { drop begin_scan(p); }
+src/ppu.npk :: (6i64) { if (p.line == 0i64) { drop begin_scan(p); } else ==> (9i64) { if (p.line == 0i64) { drop begin_scan(p); } else
+src/ppu.npk ::  else { drop mode_condition(p, 0u8); } }, ==>  },
+src/ppu.npk :: (2i64) { if (p.line == 144i64) { drop begin_scan(p); } }, ==> 
+src/ppu.npk :: drop mode_condition(p, IN_SCAN | IN_VBLANK); ==> drop mode_condition(p, IN_SCAN);
+src/ppu.npk :: if (p.line == 153i64) { p.ly = 0u8; } ==> 
+src/ppu.npk :: if (p.line == 153i64) { drop compare(p, NOTHING); } ==> 
+src/ppu.npk :: if (p.line == 153i64) { drop compare(p, 0i64); } ==> 
+src/ppu.npk :: if (p.line != 0i64) { p.ly = p.line =>! uint8; drop compare(p, NOTHING); } ==> p.ly = p.line =>! uint8; drop compare(p, NOTHING);
+src/ppu.npk :: p.shut.oam_write = false; p.shut.vram_read = !p.first_line; ==> p.shut.vram_read = !p.first_line;
+src/ppu.npk :: p.shut.vram_read = !p.first_line; ==> p.shut.vram_read = true;
+src/ppu.npk :: p.early = i < heard; ==> p.early = true;
+src/ppu.npk :: && !oam_taken && ==> &&
+src/ppu.npk :: !p.first_line && n >= 0i64 ==> n >= 0i64
+src/ppu.npk ::     p.dot = 7i64; ==>     p.dot = 4i64;
+src/ppu.npk ::     p.drawing.unshown = true; ==>     
+src/ppu.npk ::     p.drawing.unshown = false; ==>     
+src/ppu.npk :: p.video.screen[i] = 0u8; ==> 
+# --- the OAM corruption bug
+src/ppu.npk :: (p.dot - 3i64) >> 2i64 ==> (p.dot + 1i64) >> 2i64
+src/ppu.npk :: ((a ^ c) & (b ^ c)) ^ c : b | (a & c) ==> b | (a & c) : b | (a & c)
+src/ppu.npk :: (b & (a | c | d)) | (a & c & d) ==> b | (a & c & d)
+src/ppu.npk :: drop copy_row(p, row - 1i64, row - 2i64); ==> 
+src/cpu.npk ::     if (which >= 2u8) { drop bus.counting(at); } ==>     
+# --- the background and the window
+src/pixels.npk :: pass (d.line =>! uint8) +% v.scy; ==> pass d.line =>! uint8;
+src/pixels.npk :: (d.x +% v.scx) >> 3u8 ==> d.x >> 3u8
+src/pixels.npk :: if (!(raw has(v, LCDC_WINDOW))) { d.inside = false; } ==> 
+src/pixels.npk ::         (3u8) { d.ready.low ==>         (4u8) { d.ready.low
+src/pixels.npk ::         (5u8) { d.ready.high ==>         (4u8) { d.ready.high
+src/pixels.npk ::     d.window_row = d.window_row +% 1u8; ==>     d.window_row = d.line =>! uint8;
+src/pixels.npk :: d.late_chance = 2u8; ==> d.late_chance = 1u8;
+src/pixels.npk :: (d.inside || (!lit && d.reached_lit)) ==> d.inside
+src/pixels.npk :: (d.inside || (!lit && d.reached_lit)) ==> (d.inside || !lit)
+src/pixels.npk :: if (!d.scrolled && d.gone == (v.scx & 7u8)) ==> d.scrolled = true;
+src/pixels.npk ::     d.carried = d.inside && !d.flowing; ==>     
+src/pixels.npk ::     d.inside = d.carried; ==>     d.inside = false;
+src/pixels.npk ::     d.window_row = 0FFhexu8;            // ==>     // 
+# --- the objects
+src/pixels.npk :: MOST_ON_A_LINE = 10i64 ==> MOST_ON_A_LINE = 9i64
+src/pixels.npk :: (d.next < 0i64 || o.x < best) ==> (d.next < 0i64 || o.x <= best)
+src/pixels.npk :: o.x >= d.x && ==> o.x > d.x &&
+src/pixels.npk :: if (fetched >= 5u8) ==> if (fetched >= 4u8)
+src/pixels.npk :: if ((flags & FLIP_Y) != 0u8) { row = ~row; } ==> 
+src/pixels.npk :: tile = (tile & 0FEhexu8) | ((row >> 3u8) & 1u8); ==> tile = tile + ((row >> 3u8) & 1u8);
+src/pixels.npk :: if (d.taken != 0u8) { d.taken = 0u8; drop advance(d, v); drop show(d, v); } ==> d.taken = 0u8;
+src/pixels.npk :: ~(d.over.low | d.over.high) ==> 0FFhexu8
+src/pixels.npk :: under != 0u8 && (d.over.behind & TOP) ==> (d.over.behind & TOP)
+# --- the shades
+src/pixels.npk :: ((p.now | p.before) >> ==> (p.now >>
+src/pixels.npk :: if (p.from != Source.Background && !(raw has(v, LCDC_OBJ))) ==> if (false)
+src/pixels.npk :: if (p.from == Source.Background && !(raw has(v, LCDC_BG))) { p.colour = 0u8; } ==> 
+# --- the runner's buttons and pictures
+run/keys.npk :: frame <= before ==> frame < before
+run/keys.npk :: k.buttons = k.buttons | (b ?? 0u8); ==> k.buttons = b ?? 0u8;
+run/keys.npk :: k.frame > frame ==> k.frame >= frame
+run/png.npk :: if (x != 0i64) ==> if (x > 1i64)

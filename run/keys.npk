@@ -1,0 +1,91 @@
+// The buttons pressed in a run, written down beforehand:
+//
+//   60:start,64:,200:right+a
+//
+// Each step is the number of a frame and the buttons held down from its VBlank on,
+// joined by `+`, until the next step. None after the colon lets go of all. Frames
+// are counted by their VBlanks, so they stand still while a game has the LCD off.
+
+mod:keys;
+
+use "../src/joypad.npk".*;
+
+pub struct:Keys = {
+    string:script;
+    int64:at;               // where in it the next step starts
+    int64:frame;            // the next step's frame, or -1 when there's none left
+    uint8:buttons;          // and its buttons
+};
+
+func:button = uint8?(string:name) never fails {
+    if (string_equals(name, "right"))  { pass RIGHT; }
+    if (string_equals(name, "left"))   { pass LEFT; }
+    if (string_equals(name, "up"))     { pass UP; }
+    if (string_equals(name, "down"))   { pass DOWN; }
+    if (string_equals(name, "a"))      { pass A; }
+    if (string_equals(name, "b"))      { pass B; }
+    if (string_equals(name, "select")) { pass SELECT; }
+    if (string_equals(name, "start"))  { pass START; }
+    pass NIL;
+};
+
+// Reads the next step. False when it makes no sense.
+func:read_step = bool(Keys->:k) {
+    int64:n = k.script.len;
+    int64:i = k.at;
+    int64:before = k.frame;
+    k.frame = -1i64;
+    k.buttons = 0u8;
+    if (i >= n) { pass true; }
+
+    int64:frame = 0i64;
+    int64:digits = 0i64;
+    while (i < n && k.script.ptr[i] >= 48u8 && k.script.ptr[i] <= 57u8) decreases n - i {
+        if (digits >= 7i64) { pass false; }
+        frame = frame * 10i64 + ((k.script.ptr[i] -% 48u8) => int64);
+        digits = digits + 1i64;
+        i = i + 1i64;
+    }
+    if (digits == 0i64 || frame <= before || i >= n || k.script.ptr[i] != 58u8) { pass false; }   // a `:`
+    i = i + 1i64;
+
+    int64:first = i;
+    int64:from = i;
+    bool:more = i < n;
+    while (more) decreases (n - i) + (is (more) : 1i64 : 0i64) {
+        bool:ends = i >= n || k.script.ptr[i] == 44u8;                                          // a `,`
+        if (ends || k.script.ptr[i] == 43u8) {                                                  // a `+`
+            if (i > first || !ends) {                       // nothing at all is no button
+                uint8?:b = raw button(relay string_slice(k.script, from, i));
+                if (b == NIL) { pass false; }
+                k.buttons = k.buttons | (b ?? 0u8);
+            }
+            from = i + 1i64;
+        }
+        if (ends) { more = false; }
+        if (i < n) { i = i + 1i64; }
+    }
+    k.at = i;
+    k.frame = frame;
+    pass true;
+};
+
+// The script, or NIL if any step of it makes no sense.
+pub func:keys_from = Keys?(string:script) {
+    Keys:trial = Keys{ script: script + "", at: 0i64, frame: -1i64, buttons: 0u8 };
+    if (!(relay read_step(@trial))) { pass NIL; }
+    while (trial.frame >= 0i64) unbounded {             // each step is further on in the script
+        if (!(relay read_step(@trial))) { pass NIL; }
+    }
+    Keys:k = Keys{ script: script + "", at: 0i64, frame: -1i64, buttons: 0u8 };
+    discard(relay read_step(@k));
+    pass k;
+};
+
+// The buttons to hold from now on, if the frame that has just begun is a step.
+pub func:keys_at = uint8?(Keys->:k, int64:frame) {
+    if (k.frame < 0i64 || k.frame > frame) { pass NIL; }
+    uint8:held = k.buttons;
+    discard(relay read_step(k));
+    pass held;
+};

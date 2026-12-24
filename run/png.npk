@@ -1,0 +1,98 @@
+// A frame as a PNG file: 160 by 144, grey, two bits a pixel.
+//
+// Two-bit grey is just what the DMG shows. A sample of 0 to 3 stands for the
+// grey 00, 55, AA or FF, which are the values that the test ROMs' reference
+// images use. The picture isn't compressed: a PNG may hold its data in blocks
+// that say they're stored as they are, and a frame is under 6 KB.
+//
+// From the PNG specification (W3C), and RFC 1950 and 1951 for the stored block.
+
+mod:png;
+
+use "../src/pixels.npk".{WIDTH, HEIGHT};
+
+fixed int64:ROW = WIDTH / 4i64 + 1i64;              // a filter byte, then four pixels to a byte
+fixed int64:DATA = ROW * HEIGHT;
+fixed int64:FILE = 57i64 + 11i64 + DATA + 4i64 + 12i64;
+
+struct:Png = { buffer:bytes; int64:at; };
+
+func:byte = NIL(Png->:p, uint8:v) never fails {
+    p.bytes[p.at] = v;
+    p.at = p.at + 1i64;
+    pass NIL;
+};
+
+func:word = NIL(Png->:p, uint32:v) never fails {
+    for (uint32:i in 0u32..3u32) { drop byte(p, ((v >> (24u32 - 8u32 * i)) & 0FFhexu32) =>! uint8); }
+    pass NIL;
+};
+
+func:text = NIL(Png->:p, string:s) never fails {
+    for (int64:i in 0i64...s.len) { drop byte(p, s.ptr[i]); }
+    pass NIL;
+};
+
+// The check at the end of each chunk covers its name and its data.
+func:crc = uint32(Png->:p, int64:from) never fails {
+    uint32:c = 0FFFFFFFFhexu32;
+    for (int64:i in from...p.at) {
+        c = c ^ (p.bytes[i] => uint32);
+        for (int64:k in 0i64...8i64) {
+            c = is ((c & 1u32) != 0u32) : (c >> 1u32) ^ 0EDB88320hexu32 : c >> 1u32;
+        }
+    }
+    pass ~c;
+};
+
+// `screen` holds a byte a pixel, 0 for the lightest of the four shades.
+pub func:png_of = buffer(buffer->:screen) never fails {
+    Png:p = Png{ bytes: buffer_new(FILE), at: 0i64 };
+    drop byte(@p, 89hexu8);
+    drop text(@p, "PNG\r\n");
+    drop byte(@p, 1Ahexu8);
+    drop byte(@p, 0Ahexu8);
+
+    drop word(@p, 13u32);
+    drop text(@p, "IHDR");
+    drop word(@p, WIDTH =>! uint32);
+    drop word(@p, HEIGHT =>! uint32);
+    drop byte(@p, 2u8);                 // bits a sample
+    for (int64:i in 0i64...4i64) { drop byte(@p, 0u8); }    // grey, and nothing unusual
+    drop word(@p, raw crc(@p, 12i64));
+
+    int64:chunk = p.at + 4i64;
+    drop word(@p, (11i64 + DATA) =>! uint32);
+    drop text(@p, "IDAT");
+    drop byte(@p, 78hexu8);
+    drop byte(@p, 01hexu8);
+    drop byte(@p, 01hexu8);             // the last block, and it's a stored one
+    uint8:low = (DATA & 0FFhexi64) =>! uint8;
+    uint8:high = (DATA >> 8i64) =>! uint8;
+    drop byte(@p, low);
+    drop byte(@p, high);
+    drop byte(@p, ~low);
+    drop byte(@p, ~high);
+    uint32:a = 1u32;
+    uint32:b = 0u32;
+    for (int64:y in 0i64...HEIGHT) {
+        for (int64:x in 0i64...ROW) {
+            uint8:v = 0u8;
+            if (x != 0i64) {
+                int64:from = y * WIDTH + (x - 1i64) * 4i64;
+                for (int64:i in 0i64...4i64) { v = (v << 2u8) | (~(<-screen)[from + i] & 3u8); }
+            }
+            drop byte(@p, v);
+            a = (a +% (v => uint32)) % 65521u32;
+            b = (b +% a) % 65521u32;
+        }
+    }
+    drop word(@p, (b << 16u32) | a);
+    drop word(@p, raw crc(@p, chunk));
+
+    chunk = p.at + 4i64;
+    drop word(@p, 0u32);
+    drop text(@p, "IEND");
+    drop word(@p, raw crc(@p, chunk));
+    pass move(p.bytes);
+};

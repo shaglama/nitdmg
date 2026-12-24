@@ -1,22 +1,34 @@
 # The test ROMs and what is expected of each. scripts/roms.sh runs them all.
 #
-#   SET  ROM  SECONDS  EXPECTED
+#   SET  ROM  SECONDS  EXPECTED  [KEYS]
 #
-# SECONDS are the Game Boy's. EXPECTED is `pass`, or `part4` or `part6` for a ROM
-# that can't pass before that part of the plan: it's run too, and if it passes
-# all the same the gate fails, so that this list stays true. `fail` is for ROMs
-# made for another model: they show that a failure is seen as one.
+# SECONDS are the Game Boy's. EXPECTED is one of these:
+#
+#   pass          the ROM itself says so
+#   a .png        the screen, when the ROM says it's drawn, is this one, pixel for
+#                 pixel: a picture that comes with the ROM, in tests/vendor/
+#   screen:HASH   the ROM only prints its result, and this is the SHA-256 of our PNG
+#                 of the screen after SECONDS. A HASH JUDGES NOTHING BY ITSELF. Each of
+#                 these screens was looked at once, and said that every test passed.
+#   part6         it can't pass before that part of the plan. It's run too, and if it
+#                 passes all the same the gate fails, so that this list stays true
+#   fail          it's made for another model: a failure is seen as one
+#   unfinished    it needs more than SECONDS: a run that's cut short isn't a pass
+#
+# KEYS are buttons to press, as in run/keys.npk.
 #
 # From mooneye, `acceptance` holds the ROMs its source says a DMG with an A, B or
 # C chip passes: 66 of its 75. The other nine are for a first-revision DMG, a
 # Pocket or a Super Game Boy. `emulator-only` is its cartridge tests, all 28.
 
-# --- Blargg's. halt_bug shows its result on the screen alone, and waits for LY to do it.
+# --- Blargg's. halt_bug shows its result on the screen alone. oam_bug is all eight of its tests.
 blargg cpu_instrs/cpu_instrs.gb 60 pass
+blargg cpu_instrs/cpu_instrs.gb 5 unfinished
 blargg instr_timing/instr_timing.gb 5 pass
 blargg mem_timing/mem_timing.gb 5 pass
 blargg mem_timing-2/mem_timing.gb 6 pass
-blargg halt_bug.gb 5 part4
+blargg halt_bug.gb 5 screen:606b4d4c2b1a539c0452e6bc47146ae4c02583d81d3ee7525eb270f1a181cf03
+blargg oam_bug/oam_bug.gb 40 pass
 
 # --- the timer and DIV
 mooneye acceptance/boot_div-dmgABCmgb.gb 10 pass
@@ -35,46 +47,46 @@ mooneye acceptance/timer/tima_reload.gb 10 pass
 mooneye acceptance/timer/tima_write_reloading.gb 10 pass
 mooneye acceptance/timer/tma_write_reloading.gb 10 pass
 
-# --- interrupts, EI, DI and HALT. Those for part 4 count on VBlank
-mooneye acceptance/di_timing-GS.gb 5 part4
+# --- interrupts, EI, DI and HALT
+mooneye acceptance/di_timing-GS.gb 10 pass
 mooneye acceptance/ei_sequence.gb 10 pass
 mooneye acceptance/ei_timing.gb 10 pass
-mooneye acceptance/halt_ime0_ei.gb 5 part4
-mooneye acceptance/halt_ime0_nointr_timing.gb 5 part4
+mooneye acceptance/halt_ime0_ei.gb 10 pass
+mooneye acceptance/halt_ime0_nointr_timing.gb 10 pass
 mooneye acceptance/halt_ime1_timing.gb 10 pass
-mooneye acceptance/halt_ime1_timing2-GS.gb 5 part4
+mooneye acceptance/halt_ime1_timing2-GS.gb 10 pass
 mooneye acceptance/if_ie_registers.gb 10 pass
 mooneye acceptance/interrupts/ie_push.gb 10 pass
 mooneye acceptance/intr_timing.gb 10 pass
 mooneye acceptance/rapid_di_ei.gb 10 pass
 mooneye acceptance/reti_intr_timing.gb 10 pass
 
-# --- OAM DMA. Those for part 4 start on a VBlank
+# --- OAM DMA
 mooneye acceptance/bits/mem_oam.gb 10 pass
 mooneye acceptance/oam_dma/basic.gb 10 pass
 mooneye acceptance/oam_dma/reg_read.gb 10 pass
 mooneye acceptance/oam_dma/sources-GS.gb 10 pass
-mooneye acceptance/oam_dma_restart.gb 5 part4
-mooneye acceptance/oam_dma_start.gb 5 part4
-mooneye acceptance/oam_dma_timing.gb 5 part4
+mooneye acceptance/oam_dma_restart.gb 10 pass
+mooneye acceptance/oam_dma_start.gb 10 pass
+mooneye acceptance/oam_dma_timing.gb 10 pass
 
 # --- instructions, M-cycle by M-cycle. They catch OAM DMA at work, which starts on a VBlank
-mooneye acceptance/add_sp_e_timing.gb 5 part4
-mooneye acceptance/call_cc_timing.gb 5 part4
-mooneye acceptance/call_cc_timing2.gb 5 part4
-mooneye acceptance/call_timing.gb 5 part4
-mooneye acceptance/call_timing2.gb 5 part4
-mooneye acceptance/jp_cc_timing.gb 5 part4
-mooneye acceptance/jp_timing.gb 5 part4
-mooneye acceptance/ld_hl_sp_e_timing.gb 5 part4
+mooneye acceptance/add_sp_e_timing.gb 10 pass
+mooneye acceptance/call_cc_timing.gb 10 pass
+mooneye acceptance/call_cc_timing2.gb 10 pass
+mooneye acceptance/call_timing.gb 10 pass
+mooneye acceptance/call_timing2.gb 10 pass
+mooneye acceptance/jp_cc_timing.gb 10 pass
+mooneye acceptance/jp_timing.gb 10 pass
+mooneye acceptance/ld_hl_sp_e_timing.gb 10 pass
 mooneye acceptance/pop_timing.gb 10 pass
-mooneye acceptance/push_timing.gb 5 part4
-mooneye acceptance/ret_cc_timing.gb 5 part4
-mooneye acceptance/ret_timing.gb 5 part4
-mooneye acceptance/reti_timing.gb 5 part4
-mooneye acceptance/rst_timing.gb 5 part4
+mooneye acceptance/push_timing.gb 10 pass
+mooneye acceptance/ret_cc_timing.gb 10 pass
+mooneye acceptance/ret_timing.gb 10 pass
+mooneye acceptance/reti_timing.gb 10 pass
+mooneye acceptance/rst_timing.gb 10 pass
 
-# --- the rest. boot_hwio reads the sound's registers, and LY
+# --- the rest. boot_hwio reads the sound's registers
 mooneye acceptance/bits/reg_f.gb 10 pass
 mooneye acceptance/bits/unused_hwio-GS.gb 10 pass
 mooneye acceptance/boot_hwio-dmgABCmgb.gb 5 part6
@@ -83,18 +95,19 @@ mooneye acceptance/instr/daa.gb 10 pass
 mooneye acceptance/serial/boot_sclk_align-dmgABCmgb.gb 10 pass
 
 # --- the PPU
-mooneye acceptance/ppu/hblank_ly_scx_timing-GS.gb 5 part4
-mooneye acceptance/ppu/intr_1_2_timing-GS.gb 5 part4
-mooneye acceptance/ppu/intr_2_0_timing.gb 5 part4
-mooneye acceptance/ppu/intr_2_mode0_timing.gb 5 part4
-mooneye acceptance/ppu/intr_2_mode0_timing_sprites.gb 5 part4
-mooneye acceptance/ppu/intr_2_mode3_timing.gb 5 part4
-mooneye acceptance/ppu/intr_2_oam_ok_timing.gb 5 part4
-mooneye acceptance/ppu/lcdon_timing-GS.gb 5 part4
-mooneye acceptance/ppu/lcdon_write_timing-GS.gb 5 part4
-mooneye acceptance/ppu/stat_irq_blocking.gb 5 part4
-mooneye acceptance/ppu/stat_lyc_onoff.gb 5 part4
-mooneye acceptance/ppu/vblank_stat_intr-GS.gb 5 part4
+mooneye acceptance/ppu/hblank_ly_scx_timing-GS.gb 10 pass
+mooneye acceptance/ppu/intr_1_2_timing-GS.gb 10 pass
+mooneye acceptance/ppu/intr_2_0_timing.gb 10 pass
+mooneye acceptance/ppu/intr_2_mode0_timing.gb 10 pass
+mooneye acceptance/ppu/intr_2_mode0_timing_sprites.gb 10 pass
+mooneye acceptance/ppu/intr_2_mode3_timing.gb 10 pass
+mooneye acceptance/ppu/intr_2_oam_ok_timing.gb 10 pass
+mooneye acceptance/ppu/lcdon_timing-GS.gb 10 pass
+mooneye acceptance/ppu/lcdon_write_timing-GS.gb 10 pass
+mooneye acceptance/ppu/stat_irq_blocking.gb 10 pass
+mooneye acceptance/ppu/stat_lyc_onoff.gb 10 pass
+mooneye acceptance/ppu/vblank_stat_intr-GS.gb 10 pass
+mooneye manual-only/sprite_priority.gb 10 mooneye-source/manual-only/sprite_priority-expected.png
 
 # --- cartridges
 mooneye emulator-only/mbc1/bits_bank1.gb 10 pass
@@ -134,3 +147,36 @@ mooneye acceptance/boot_regs-dmg0.gb 5 fail
 mooneye acceptance/boot_regs-mgb.gb 5 fail
 mooneye acceptance/boot_regs-sgb.gb 5 fail
 mooneye acceptance/boot_regs-sgb2.gb 5 fail
+
+# --- Matt Currie's: what a DMG shows when registers are written in the middle of a line.
+# The pictures are of a DMG with a "blob" chip, the ones there are for every test
+acid2 build/dmg-acid2.gb 5 acid2/img/reference-dmg.png
+mealybug build/ppu/m2_win_en_toggle.gb 5 mealybug/expected/DMG-blob/m2_win_en_toggle.png
+mealybug build/ppu/m3_bgp_change.gb 5 mealybug/expected/DMG-blob/m3_bgp_change.png
+mealybug build/ppu/m3_bgp_change_sprites.gb 5 mealybug/expected/DMG-blob/m3_bgp_change_sprites.png
+mealybug build/ppu/m3_lcdc_bg_en_change.gb 5 mealybug/expected/DMG-blob/m3_lcdc_bg_en_change.png
+mealybug build/ppu/m3_lcdc_bg_map_change.gb 5 mealybug/expected/DMG-blob/m3_lcdc_bg_map_change.png
+mealybug build/ppu/m3_lcdc_obj_en_change.gb 5 mealybug/expected/DMG-blob/m3_lcdc_obj_en_change.png
+mealybug build/ppu/m3_lcdc_obj_en_change_variant.gb 5 mealybug/expected/DMG-blob/m3_lcdc_obj_en_change_variant.png
+mealybug build/ppu/m3_lcdc_obj_size_change.gb 5 mealybug/expected/DMG-blob/m3_lcdc_obj_size_change.png
+mealybug build/ppu/m3_lcdc_obj_size_change_scx.gb 5 mealybug/expected/DMG-blob/m3_lcdc_obj_size_change_scx.png
+mealybug build/ppu/m3_lcdc_tile_sel_change.gb 5 mealybug/expected/DMG-blob/m3_lcdc_tile_sel_change.png
+mealybug build/ppu/m3_lcdc_tile_sel_win_change.gb 5 mealybug/expected/DMG-blob/m3_lcdc_tile_sel_win_change.png
+mealybug build/ppu/m3_lcdc_win_en_change_multiple.gb 5 mealybug/expected/DMG-blob/m3_lcdc_win_en_change_multiple.png
+mealybug build/ppu/m3_lcdc_win_en_change_multiple_wx.gb 5 mealybug/expected/DMG-blob/m3_lcdc_win_en_change_multiple_wx.png
+mealybug build/ppu/m3_lcdc_win_map_change.gb 5 mealybug/expected/DMG-blob/m3_lcdc_win_map_change.png
+mealybug build/ppu/m3_obp0_change.gb 5 mealybug/expected/DMG-blob/m3_obp0_change.png
+mealybug build/ppu/m3_scx_high_5_bits.gb 5 mealybug/expected/DMG-blob/m3_scx_high_5_bits.png
+mealybug build/ppu/m3_scx_low_3_bits.gb 5 mealybug/expected/DMG-blob/m3_scx_low_3_bits.png
+mealybug build/ppu/m3_scy_change.gb 5 mealybug/expected/DMG-blob/m3_scy_change.png
+mealybug build/ppu/m3_window_timing.gb 5 mealybug/expected/DMG-blob/m3_window_timing.png
+mealybug build/ppu/m3_window_timing_wx_0.gb 5 mealybug/expected/DMG-blob/m3_window_timing_wx_0.png
+mealybug build/ppu/m3_wx_4_change.gb 5 mealybug/expected/DMG-blob/m3_wx_4_change.png
+mealybug build/ppu/m3_wx_4_change_sprites.gb 5 mealybug/expected/DMG-blob/m3_wx_4_change_sprites.png
+mealybug build/ppu/m3_wx_5_change.gb 5 mealybug/expected/DMG-blob/m3_wx_5_change.png
+mealybug build/ppu/m3_wx_6_change.gb 5 mealybug/expected/DMG-blob/m3_wx_6_change.png
+
+# --- the MBC3's clock: basic, range and sub-second tests, each chosen from a menu
+rtc3test rtc3test.gb 20 screen:6725c4de6b48ce586847909eccd691bb7e62ed5f48b5bee55f89540de431e2c1 60:a,66:
+rtc3test rtc3test.gb 28 screen:23c737361b2e1c34d3dd264ef9acc36067b3fd1e04b272d05dbfb9ed23c4f913 60:down,66:,80:a,86:
+rtc3test rtc3test.gb 32 screen:a39d61199372ea4d0ab527f4bdaaab97ddeeddd860659feca13167d8fd521c4b 60:down,66:,80:down,86:,100:a,106:

@@ -1,6 +1,6 @@
 // What the test ROMs leave open about the machine around the CPU: the MBC3 and
 // its clock, the MBC5's RAM, the joypad, STOP, the serial port's data, the DMA's
-// hold on the buses, and cartridges that can't be loaded.
+// hold on the buses, the LCD going off and on, and cartridges that can't be loaded.
 //
 // THESE ARE THIS PROJECT'S OWN TESTS, not an outside judge. Each says what the
 // document named in the source file it tests says. The ones about the DMA say
@@ -15,7 +15,10 @@ use "../../src/clock.npk".{SECOND};
 use "../../src/cpu.npk".*;
 use "../../src/joypad.npk".*;
 use "../../src/machine.npk".*;
+use "../../src/pixels.npk".{WIDTH};
+use "../../src/ppu.npk".*;
 use "../../src/serial.npk".{serial_take};
+use "../../run/keys.npk".*;
 use "../../run/verdict.npk".*;
 use "../tally.npk".*;
 
@@ -300,6 +303,7 @@ func:clocks = NIL(Tally->:t, NioW->:out) {
 
 func:memory = NIL(Tally->:t, NioW->:out) {
     Machine:m = relay machine(00hexu8, 2i64, 0u8);
+    drop put(@m, 0FF40hexu16, 0u8);             // LCD off, so that the PPU shuts nothing
     drop put(@m, 0C123hexu16, 11hexu8);
     drop put(@m, 0DDFFhexu16, 22hexu8);
     relay check(t, out, "E000-FDFF is WRAM again",
@@ -378,6 +382,29 @@ func:stopping = NIL(Tally->:t, NioW->:out) {
     pass NIL;
 };
 
+// When the timer ends a HALT, with IME off. It's an M-cycle later than a CPU that's
+// running would see it: wilbertpol's `timer_if`, which isn't one of the gates.
+func:waking = NIL(Tally->:t, NioW->:out) {
+    Machine:m = relay machine(00hexu8, 2i64, 0u8);
+    m.cart.rom[0100hexi64] = 76hexu8;                               // HALT
+    drop put(@m, 0FF40hexu16, 0u8);
+    drop put(@m, 0FFFFhexu16, 4u8);
+    drop put(@m, 0FF0Fhexu16, 0u8);
+    drop put(@m, 0FF05hexu16, 0FChexu8);
+    drop put(@m, 0FF07hexu16, 5u8);
+    Cpu:c = raw cpu_after_boot(0u8);
+    int64:requested = 0i64;
+    for (int64:i in 0i64...100i64) {
+        if (i == 0i64 || c.mode == Mode.Halted) {
+            drop cpu_step(@c, @m);
+            if (requested == 0i64 && raw m.pending() != 0u8) { requested = m.cycles; }
+        }
+    }
+    relay check(t, out, "the timer ends a HALT an M-cycle after its request shows",
+        requested != 0i64 && c.mode == Mode.Running && m.cycles == requested + 1i64);
+    pass NIL;
+};
+
 // --- the serial port ----------------------------------------------------------------------------------------------
 
 func:serials = NIL(Tally->:t, NioW->:out) {
@@ -408,6 +435,7 @@ func:serials = NIL(Tally->:t, NioW->:out) {
 
 func:dmas = NIL(Tally->:t, NioW->:out) {
     Machine:m = relay machine(00hexu8, 2i64, 0u8);
+    drop put(@m, 0FF40hexu16, 0u8);             // LCD off, so that the PPU shuts nothing
     for (uint16:i in 0u16...160u16) {
         drop put(@m, 0C000hexu16 + i, (i =>! uint8) ^ 5Ahexu8);
         drop put(@m, 8000hexu16 + i, (i =>! uint8) ^ 0A5hexu8);
@@ -453,6 +481,267 @@ func:dmas = NIL(Tally->:t, NioW->:out) {
     pass NIL;
 };
 
+// --- what the screen does where no ROM looks ----------------------------------------------------------------
+
+// To the start of this line of the frame that comes next, or of this one.
+func:to_line = NIL(Machine->:m, int64:line) never fails {
+    int64:left = 40000i64;
+    while (m.ppu.line == line && left > 0i64) decreases left { drop m.idle(); left = left - 1i64; }
+    while (m.ppu.line != line && left > 0i64) decreases left { drop m.idle(); left = left - 1i64; }
+    pass NIL;
+};
+
+// How many pixels of a line of the screen have this shade.
+func:shades = int64(Machine->:m, int64:line, uint8:shade) never fails {
+    int64:n = 0i64;
+    for (int64:x in 0i64...WIDTH) { if (m.ppu.video.screen[line * WIDTH + x] == shade) { n = n + 1i64; } }
+    pass n;
+};
+
+// A machine at the start of a frame's line 0 with an all black background, a window
+// that's all white, and a white object in OAM at the left of line 0.
+func:black_and_white = Machine() {
+    Machine:m = relay machine(00hexu8, 2i64, 0u8);
+    drop put(@m, 0FF40hexu16, 0u8);
+    for (uint16:i in 0u16...16u16) {
+        drop put(@m, 8000hexu16 + i, 0FFhexu8);             // tile 0 is black
+        drop put(@m, 8010hexu16 + i, 0u8);                  // tile 1 white
+    }
+    for (uint16:i in 0u16...1024u16) {
+        drop put(@m, 9800hexu16 + i, 0u8);
+        drop put(@m, 9C00hexu16 + i, 1u8);
+    }
+    for (uint16:i in 0u16...160u16) { drop put(@m, 0FE00hexu16 + i, 0u8); }
+    drop put(@m, 0FF47hexu16, 0E4hexu8);
+    pass m;
+};
+
+func:lcd = NIL(Tally->:t, NioW->:out) {
+    Machine:m = relay black_and_white();
+    relay check(t, out, "with the LCD off LY is 0 and STAT says mode 0",
+        raw get(@m, 0FF44hexu16) == 0u8 && (raw get(@m, 0FF41hexu16) & 83hexu8) == 80hexu8);
+    relay check(t, out, "and the screen is blank", raw shades(@m, 72i64, 0u8) == WIDTH);
+    drop put(@m, 0FF40hexu16, 91hexu8);
+    drop to_line(@m, 144i64);
+    relay check(t, out, "the first frame after it goes on isn't shown", raw shades(@m, 72i64, 0u8) == WIDTH);
+    drop to_line(@m, 144i64);
+    relay check(t, out, "and the next one is", raw shades(@m, 72i64, 3u8) == WIDTH);
+    drop put(@m, 0FF44hexu16, 7u8);
+    relay check(t, out, "LY can't be written", raw get(@m, 0FF44hexu16) == 144u8);
+    relay check(t, out, "a frame is 17,556 M-cycles", raw frame_length(@m) == 17556i64);
+
+    drop put(@m, 0FF40hexu16, 0u8);
+    relay check(t, out, "going off blanks the screen", raw shades(@m, 72i64, 0u8) == WIDTH);
+
+    // The STAT quirk, with nothing enabled before or after.
+    drop put(@m, 0FF40hexu16, 91hexu8);
+    drop put(@m, 0FF45hexu16, 0FFhexu8);
+    drop put(@m, 0FF41hexu16, 0u8);
+    drop to_line(@m, 10i64);
+    drop wait(@m, 30i64);
+    drop put(@m, 0FF0Fhexu16, 0u8);
+    drop put(@m, 0FF41hexu16, 0u8);
+    relay check(t, out, "a write to STAT in mode 3 requests nothing", raw get(@m, 0FF0Fhexu16) == 0E0hexu8);
+    drop wait(@m, 60i64);
+    drop put(@m, 0FF41hexu16, 0u8);
+    relay check(t, out, "in mode 0 it requests the interrupt, as on a DMG", raw get(@m, 0FF0Fhexu16) == 0E2hexu8);
+    drop put(@m, 0FF0Fhexu16, 0u8);
+    drop put(@m, 0FF40hexu16, 11hexu8);
+    drop put(@m, 0FF41hexu16, 0u8);
+    relay check(t, out, "and with the LCD off it doesn't", raw get(@m, 0FF0Fhexu16) == 0E0hexu8);
+    drop put(@m, 0FF41hexu16, 0FFhexu8);
+    relay check(t, out, "only the enable bits of STAT can be written", raw get(@m, 0FF41hexu16) == 0F8hexu8);
+    drop put(@m, 0FF41hexu16, 40hexu8);
+    drop put(@m, 0FF45hexu16, 0u8);
+    relay check(t, out, "nor does LYC, which has stopped comparing", raw get(@m, 0FF0Fhexu16) == 0E0hexu8
+        && (raw get(@m, 0FF41hexu16) & 4u8) == 0u8);
+    pass NIL;
+};
+
+// M-cycle by M-cycle, where one line gives way to the next. From Antonio Niño Díaz's
+// "The Cycle-Accurate Game Boy Docs", which measured it, but for the last check here.
+func:lines = NIL(Tally->:t, NioW->:out) {
+    Machine:m = relay black_and_white();
+    drop put(@m, 0FF45hexu16, 153u8);
+    drop put(@m, 0FF40hexu16, 91hexu8);
+    drop to_line(@m, 153i64);
+    drop m.idle();
+    relay check(t, out, "line 153 starts with LY = 153 and no match for LYC",
+        raw machine_peek(@m, 0FF44hexu16) == 153u8 && raw machine_peek(@m, 0FF41hexu16) == 81hexu8);
+    drop m.idle();
+    relay check(t, out, "then LY is 0 already, and it's 153 that matches",
+        raw machine_peek(@m, 0FF44hexu16) == 0u8 && raw machine_peek(@m, 0FF41hexu16) == 85hexu8);
+    drop m.idle();
+    relay check(t, out, "for one M-cycle", raw machine_peek(@m, 0FF41hexu16) == 81hexu8);
+    drop put(@m, 0FF45hexu16, 0u8);
+    relay check(t, out, "and 0 matches in the next", raw machine_peek(@m, 0FF41hexu16) == 85hexu8);
+    drop to_line(@m, 0i64);
+    drop m.idle();
+    relay check(t, out, "and goes on matching as line 0 starts", raw machine_peek(@m, 0FF41hexu16) == 84hexu8);
+    drop to_line(@m, 1i64);
+    drop m.idle();
+    relay check(t, out, "another line starts with no match and mode 0, whatever comes", raw machine_peek(@m, 0FF44hexu16) == 1u8
+        && raw machine_peek(@m, 0FF41hexu16) == 80hexu8);
+
+    drop put(@m, 0FF41hexu16, 20hexu8);
+    drop to_line(@m, 143i64);
+    drop wait(@m, 100i64);
+    drop put(@m, 0FF0Fhexu16, 0u8);
+    drop to_line(@m, 144i64);
+    drop m.idle();
+    relay check(t, out, "line 144 requests the interrupt for mode 2", raw machine_peek(@m, 0FF0Fhexu16) == 0E2hexu8);
+    drop m.idle();
+    relay check(t, out, "an M-cycle before VBlank's", raw machine_peek(@m, 0FF0Fhexu16) == 0E3hexu8);
+
+    drop put(@m, 0FF45hexu16, 0FFhexu8);
+    drop put(@m, 0FF41hexu16, 0u8);
+    drop to_line(@m, 20i64);
+    drop wait(@m, 10i64);
+    drop put(@m, 0FF0Fhexu16, 0u8);
+    drop put(@m, 0FF41hexu16, 0u8);
+    relay check(t, out, "a write to STAT in the middle of mode 2 requests nothing", raw get(@m, 0FF0Fhexu16) == 0E0hexu8);
+    drop to_line(@m, 0i64);
+    drop wait(@m, 10i64);
+    drop put(@m, 0FF0Fhexu16, 0u8);
+    drop put(@m, 0FF41hexu16, 0u8);
+    relay check(t, out, "nor on line 0", raw get(@m, 0FF0Fhexu16) == 0E0hexu8);
+    pass NIL;
+};
+
+func:frame_length = int64(Machine->:m) never fails {
+    drop to_line(m, 0i64);
+    int64:from = m.cycles;
+    drop to_line(m, 0i64);
+    pass m.cycles - from;
+};
+
+func:windows = NIL(Tally->:t, NioW->:out) {
+    // The window from line 0 on, at an x that a line at a time can have.
+    Machine:m = relay black_and_white();
+    drop put(@m, 0FF4Ahexu16, 0u8);
+    drop put(@m, 0FF4Bhexu16, 87u8);
+    drop put(@m, 0FF40hexu16, 0F1hexu8);
+    drop to_line(@m, 0i64);
+    drop to_line(@m, 144i64);
+    relay check(t, out, "the window starts at WX - 7", raw shades(@m, 0i64, 3u8) == 80i64
+        && raw shades(@m, 143i64, 3u8) == 80i64);
+    // The Pan Docs, of WX = 166.
+    drop put(@m, 0FF4Bhexu16, 166u8);
+    drop to_line(@m, 0i64);
+    drop to_line(@m, 144i64);
+    relay check(t, out, "with WX = 166 it takes up the whole of every line but the first",
+        raw shades(@m, 0i64, 3u8) >= 159i64 && raw shades(@m, 1i64, 0u8) == WIDTH && raw shades(@m, 143i64, 0u8) == WIDTH);
+    // A guess: a window that's never on leaves no mark, wherever WX is.
+    drop put(@m, 0FF4Bhexu16, 7u8);
+    drop put(@m, 0FF40hexu16, 91hexu8);
+    drop to_line(@m, 0i64);
+    drop to_line(@m, 144i64);
+    relay check(t, out, "one that's never switched on leaves no mark", raw shades(@m, 1i64, 3u8) == WIDTH);
+    pass NIL;
+};
+
+// M-cycles from the LCD going on to the first mode 0 after mode 3.
+func:first_line_length = int64(Machine->:m) never fails {
+    drop put(m, 0FF40hexu16, 0u8);
+    drop put(m, 0FF40hexu16, 93hexu8);
+    int64:n = 0i64;
+    while (m.ppu.mode != 3u8 && n < 200i64) decreases 200i64 - n { drop m.idle(); n = n + 1i64; }
+    while (m.ppu.mode == 3u8 && n < 200i64) decreases 200i64 - n { drop m.idle(); n = n + 1i64; }
+    pass n;
+};
+
+func:objects = NIL(Tally->:t, NioW->:out) {
+    Machine:m = relay black_and_white();
+    for (uint16:i in 0u16...160u16) { drop put(@m, 0C000hexu16 + i, 0u8); }
+    drop put(@m, 0C000hexu16, 66u8);                                // on lines 50 to 57
+    drop put(@m, 0C001hexu16, 80u8);
+    drop put(@m, 0FE00hexu16, 66u8);
+    drop put(@m, 0FE01hexu16, 80u8);
+    drop put(@m, 0FF48hexu16, 55hexu8);
+    drop put(@m, 0FF40hexu16, 93hexu8);
+    drop to_line(@m, 0i64);
+    drop to_line(@m, 50i64);
+    drop wait(@m, 110i64);
+    relay check(t, out, "an object is eight pixels wide", raw shades(@m, 50i64, 1u8) == 8i64);
+    int64:without = raw first_line_length(@m);
+    drop put(@m, 0FF40hexu16, 0u8);
+    drop put(@m, 0FE28hexu16, 16u8);                                // the eleventh, on line 0
+    drop put(@m, 0FE29hexu16, 80u8);
+    relay check(t, out, "none holds up the line that starts with the LCD, which has no scan",
+        raw first_line_length(@m) == without);
+    drop put(@m, 0FF40hexu16, 0u8);
+    drop put(@m, 0FE28hexu16, 0u8);
+    drop put(@m, 0FF40hexu16, 93hexu8);
+    drop to_line(@m, 0i64);
+    drop to_line(@m, 51i64);
+    drop wait(@m, 100i64);
+    drop put(@m, 0FF46hexu16, 0C0hexu8);                            // the same object again
+    drop to_line(@m, 55i64);
+    relay check(t, out, "none is found on a line scanned while the DMA has OAM",
+        raw shades(@m, 51i64, 1u8) == 8i64 && raw shades(@m, 52i64, 1u8) == 0i64 && raw shades(@m, 54i64, 1u8) == 8i64);
+    pass NIL;
+};
+
+// The Pan Docs' formulas for the OAM corruption bug, on numbers that tell each of
+// them from its neighbours. Blargg's ROMs see to when it happens.
+func:strains = NIL(Tally->:t, NioW->:out) {
+    Ppu:p = raw ppu_after_boot();
+    p.line = 10i64;
+    p.dot = 27i64;                                                  // row 6
+    for (int64:i in 0i64...160i64) { p.video.oam[i] = 0u8; }
+    p.video.oam[32i64] = 30hexu8;                                   // row 4, the first word
+    p.video.oam[40i64] = 0CDhexu8;                                  // row 5, the first word
+    p.video.oam[44i64] = 3Chexu8;                                   // and the third
+    p.video.oam[47i64] = 77hexu8;                                   // and the last byte
+    p.video.oam[48i64] = 0AAhexu8;                                  // row 6
+    Ppu:w = raw ppu_after_boot();
+    w.line = 10i64;
+    w.dot = 27i64;
+    w.video.oam = p.video.oam;
+    Ppu:r = raw ppu_after_boot();
+    r.line = 10i64;
+    r.dot = 27i64;
+    r.video.oam = p.video.oam;
+    drop ppu_strain(@w, Strain.Write);
+    relay check(t, out, "OAM corrupted by a write: ((a ^ c) & (b ^ c)) ^ c, and the rest from the row before",
+        w.video.oam[48i64] == 0AChexu8 && w.video.oam[52i64] == 3Chexu8 && w.video.oam[55i64] == 77hexu8
+        && w.video.oam[40i64] == 0CDhexu8);
+    drop ppu_strain(@r, Strain.Read);
+    relay check(t, out, "by a read: b | (a & c)", r.video.oam[48i64] == 0EDhexu8 && r.video.oam[55i64] == 77hexu8);
+    drop ppu_strain(@p, Strain.ReadAndCount);
+    relay check(t, out, "by a read with the counter there too: (b & (a | c | d)) | (a & c & d), in three rows",
+        p.video.oam[32i64] == p.video.oam[40i64] && p.video.oam[39i64] == 77hexu8);
+    relay check(t, out, "and the row before gets it", p.video.oam[40i64] == 0AChexu8);
+    pass NIL;
+};
+
+// --- the runner's buttons ----------------------------------------------------------------------------------------
+
+func:held_at = uint8(Keys->:k, int64:frame) { pass (relay keys_at(k, frame)) ?? 0FFhexu8; };
+
+func:scripts = NIL(Tally->:t, NioW->:out) {
+    Keys:k = (relay keys_from("60:start,64:,200:right+a")) ??! CannotLoad;
+    relay check(t, out, "a script says nothing before its first step", (relay held_at(@k, 59i64)) == 0FFhexu8);
+    relay check(t, out, "holds a button from its frame", (relay held_at(@k, 60i64)) == START);
+    relay check(t, out, "once", (relay held_at(@k, 61i64)) == 0FFhexu8);
+    relay check(t, out, "lets it go", (relay held_at(@k, 64i64)) == 0u8);
+    relay check(t, out, "and can hold two", (relay held_at(@k, 200i64)) == (RIGHT | A));
+    relay check(t, out, "then it's over", (relay held_at(@k, 300i64)) == 0FFhexu8);
+    Keys:all = (relay keys_from("1:left+up+down+b+select")) ??! CannotLoad;
+    relay check(t, out, "every button has a name", (relay held_at(@all, 1i64)) == (LEFT | UP | DOWN | B | SELECT));
+    relay check(t, out, "an empty script is fine", (relay keys_from("")) != NIL);
+    bool:refused = true;
+    if ((relay keys_from("60")) != NIL) { refused = false; }
+    if ((relay keys_from("60:jump")) != NIL) { refused = false; }
+    if ((relay keys_from("60:a+")) != NIL) { refused = false; }
+    if ((relay keys_from(":a")) != NIL) { refused = false; }
+    if ((relay keys_from("60:a,60:b")) != NIL) { refused = false; }
+    if ((relay keys_from("60:a,50:b")) != NIL) { refused = false; }
+    if ((relay keys_from("123456789:a")) != NIL) { refused = false; }
+    relay check(t, out, "one that makes no sense isn't", refused);
+    pass NIL;
+};
+
 // --- how a test ROM's result is read ---------------------------------------------------------------------------------------
 
 func:verdicts = NIL(Tally->:t, NioW->:out) {
@@ -494,8 +783,15 @@ func:everything = NIL(Tally->:t, NioW->:out) {
     relay memory(t, out);
     relay joypads(t, out);
     relay stopping(t, out);
+    relay waking(t, out);
     relay serials(t, out);
     relay dmas(t, out);
+    relay lcd(t, out);
+    relay lines(t, out);
+    relay windows(t, out);
+    relay objects(t, out);
+    relay strains(t, out);
+    relay scripts(t, out);
     relay verdicts(t, out);
     pass relay total(t, out, "the machine's own");
 };
