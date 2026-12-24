@@ -1,0 +1,478 @@
+// The SM83, the Game Boy's CPU: its registers, its modes, and every opcode.
+//
+// `cpu_step` runs one instruction, or takes one interrupt, or lets one M-cycle
+// pass while the CPU sleeps. Time is the bus's business (see bus.npk): an
+// instruction takes as long as the calls it makes on the bus.
+//
+// ORDER WITHIN AN INSTRUCTION. The opcode is read first and the work follows,
+// so an instruction's first M-cycle is its own fetch. The hardware overlaps the
+// two, fetching the next opcode while it finishes the last instruction. Seen
+// from the bus the accesses are the same, in the same M-cycles.
+//
+// Written from the Pan Docs (CPU registers and flags, the instruction set,
+// interrupts, `halt`, and the STOP chart).
+
+mod:cpu;
+
+use "./bus.npk".{Bus};
+use "./alu.npk".*;
+
+pub enum:Mode = {
+    Running;
+    Halted;     // HALT: asleep until an enabled interrupt is requested
+    Stopped;    // STOP: asleep until a joypad line goes low
+    Locked;     // an opcode the SM83 doesn't have: asleep until power off
+};
+
+pub struct:Cpu = {
+    uint8:a;
+    Flags:f;
+    uint8:b;
+    uint8:c;
+    uint8:d;
+    uint8:e;
+    uint8:h;
+    uint8:l;
+    uint16:sp;
+    uint16:pc;
+    bool:ime;           // the interrupt master enable
+    bool:ei_delay;      // EI was the last instruction: IME goes on after the next
+    Mode:mode;
+    bool:halt_bug;      // the next fetch leaves PC where it is
+    bool:stop_skips;    // waking from STOP skips its second byte
+};
+
+// The registers as the DMG's boot ROM leaves them. H and C depend on the
+// cartridge's header checksum: both are off when it's 00 and on otherwise.
+pub func:cpu_after_boot = Cpu(uint8:header_checksum) never fails {
+    bool:hc = header_checksum != 0u8;
+    pass Cpu{
+        a: 01hexu8, f: Flags{ z: true, n: false, h: hc, c: hc },
+        b: 00hexu8, c: 13hexu8, d: 00hexu8, e: 0D8hexu8, h: 01hexu8, l: 4Dhexu8,
+        sp: 0FFFEhexu16, pc: 0100hexu16,
+        ime: false, ei_delay: false, mode: Mode.Running, halt_bug: false, stop_skips: false
+    };
+};
+
+// --- registers by the numbers the opcodes use --------------------------------------
+
+func:hl = uint16(Cpu->:c) never fails { pass raw word(c.h, c.l); };
+
+func:set_hl = NIL(Cpu->:c, uint16:v) never fails {
+    c.h = raw high(v);
+    c.l = raw low(v);
+    pass NIL;
+};
+
+// A byte operand: B C D E H L (HL) A. Only (HL) touches the bus.
+func:get8<B: Bus> = uint8(Cpu->:c, B->:bus, uint8:which) never fails {
+    pick (which) {
+        (0u8) { pass c.b; },
+        (1u8) { pass c.c; },
+        (2u8) { pass c.d; },
+        (3u8) { pass c.e; },
+        (4u8) { pass c.h; },
+        (5u8) { pass c.l; },
+        (6u8) { pass raw bus.read(raw hl(c)); },
+        (*)   { pass c.a; }
+    }
+};
+
+func:set8<B: Bus> = NIL(Cpu->:c, B->:bus, uint8:which, uint8:v) never fails {
+    pick (which) {
+        (0u8) { c.b = v; },
+        (1u8) { c.c = v; },
+        (2u8) { c.d = v; },
+        (3u8) { c.e = v; },
+        (4u8) { c.h = v; },
+        (5u8) { c.l = v; },
+        (6u8) { drop bus.write(raw hl(c), v); },
+        (*)   { c.a = v; }
+    }
+    pass NIL;
+};
+
+// A word operand: BC DE HL SP.
+func:get16 = uint16(Cpu->:c, uint8:which) never fails {
+    pick (which) {
+        (0u8) { pass raw word(c.b, c.c); },
+        (1u8) { pass raw word(c.d, c.e); },
+        (2u8) { pass raw hl(c); },
+        (*)   { pass c.sp; }
+    }
+};
+
+func:set16 = NIL(Cpu->:c, uint8:which, uint16:v) never fails {
+    pick (which) {
+        (0u8) { c.b = raw high(v); c.c = raw low(v); },
+        (1u8) { c.d = raw high(v); c.e = raw low(v); },
+        (2u8) { drop set_hl(c, v); },
+        (*)   { c.sp = v; }
+    }
+    pass NIL;
+};
+
+// The address of LD (rr), A and LD A, (rr): BC, DE, HL then HL up, HL then HL down.
+func:pointer = uint16(Cpu->:c, uint8:which) never fails {
+    uint16:at = raw get16(c, is (which < 2u8) : which : 2u8);
+    pick (which) {
+        (2u8) { drop set_hl(c, at +% 1u16); },
+        (3u8) { drop set_hl(c, at -% 1u16); },
+        (*)   { }
+    }
+    pass at;
+};
+
+// The conditions: NZ Z NC C.
+func:holds = bool(Flags:f, uint8:which) pure never fails {
+    pick (which) {
+        (0u8) { pass !f.z; },
+        (1u8) { pass f.z; },
+        (2u8) { pass !f.c; },
+        (*)   { pass f.c; }
+    }
+};
+
+// --- fetching, the stack, and jumps --------------------------------------------------
+
+func:fetch8<B: Bus> = uint8(Cpu->:c, B->:bus) never fails {
+    uint8:v = raw bus.read(c.pc);
+    c.pc = c.pc +% 1u16;
+    pass v;
+};
+
+func:fetch16<B: Bus> = uint16(Cpu->:c, B->:bus) never fails {
+    uint8:lo = raw fetch8(c, bus);
+    uint8:hi = raw fetch8(c, bus);
+    pass raw word(hi, lo);
+};
+
+func:push8<B: Bus> = NIL(Cpu->:c, B->:bus, uint8:v) never fails {
+    c.sp = c.sp -% 1u16;
+    drop bus.write(c.sp, v);
+    pass NIL;
+};
+
+// An idle M-cycle to move SP, then the high byte, then the low.
+func:push16<B: Bus> = NIL(Cpu->:c, B->:bus, uint16:v) never fails {
+    drop bus.idle();
+    drop push8(c, bus, raw high(v));
+    drop push8(c, bus, raw low(v));
+    pass NIL;
+};
+
+func:pop16<B: Bus> = uint16(Cpu->:c, B->:bus) never fails {
+    uint8:lo = raw bus.read(c.sp);
+    c.sp = c.sp +% 1u16;
+    uint8:hi = raw bus.read(c.sp);
+    c.sp = c.sp +% 1u16;
+    pass raw word(hi, lo);
+};
+
+// The operands are read whether or not the jump is taken.
+func:jump_relative<B: Bus> = NIL(Cpu->:c, B->:bus, bool:taken) never fails {
+    uint8:e = raw fetch8(c, bus);
+    if (taken) {
+        drop bus.idle();
+        c.pc = c.pc +% raw sign_extend(e);
+    }
+    pass NIL;
+};
+
+func:jump<B: Bus> = NIL(Cpu->:c, B->:bus, bool:taken) never fails {
+    uint16:to = raw fetch16(c, bus);
+    if (taken) {
+        drop bus.idle();
+        c.pc = to;
+    }
+    pass NIL;
+};
+
+func:call<B: Bus> = NIL(Cpu->:c, B->:bus, bool:taken) never fails {
+    uint16:to = raw fetch16(c, bus);
+    if (taken) {
+        drop push16(c, bus, c.pc);
+        c.pc = to;
+    }
+    pass NIL;
+};
+
+func:ret<B: Bus> = NIL(Cpu->:c, B->:bus) never fails {
+    uint16:to = raw pop16(c, bus);
+    drop bus.idle();
+    c.pc = to;
+    pass NIL;
+};
+
+// --- the instruction families ------------------------------------------------------------
+
+// ADD ADC SUB SBC AND XOR OR CP, on A and `y`. CP keeps the flags and throws
+// the difference away.
+func:arithmetic = NIL(Cpu->:c, uint8:which, uint8:y) never fails {
+    Byte:r = pick (which) {
+        (0u8) { give raw add8(c.a, y, false); },
+        (1u8) { give raw add8(c.a, y, c.f.c); },
+        (2u8) { give raw sub8(c.a, y, false); },
+        (3u8) { give raw sub8(c.a, y, c.f.c); },
+        (4u8) { give raw and8(c.a, y); },
+        (5u8) { give raw xor8(c.a, y); },
+        (6u8) { give raw or8(c.a, y); },
+        (*)   { give raw sub8(c.a, y, false); }
+    };
+    c.f = r.flags;
+    if (which != 7u8) { c.a = r.value; }
+    pass NIL;
+};
+
+// RLCA RRCA RLA RRA: the CB table's rotates on A, with Z always off.
+func:rotate_a = NIL(Cpu->:c, uint8:which) never fails {
+    Byte:r = raw rotate(which & 3u8, c.a, c.f.c);
+    c.a = r.value;
+    c.f = Flags{ z: false, n: false, h: false, c: r.flags.c };
+    pass NIL;
+};
+
+// The CB table: rotates and shifts, then BIT, RES and SET, each on the byte
+// operand the low three bits name.
+func:execute_cb<B: Bus> = NIL(Cpu->:c, B->:bus, uint8:op) never fails {
+    uint8:operand = op & 7u8;
+    uint8:n = (op >> 3u8) & 7u8;
+    uint8:x = raw get8(c, bus, operand);
+    pick (op >> 6u8) {
+        (0u8) {
+            Byte:r = raw rotate(n, x, c.f.c);
+            c.f = r.flags;
+            drop set8(c, bus, operand, r.value);
+        },
+        (1u8) { c.f = (raw bit8(x, n, c.f)).flags; },
+        (2u8) { drop set8(c, bus, operand, x & ~(1u8 << n)); },
+        (*)   { drop set8(c, bus, operand, x | (1u8 << n)); }
+    }
+    pass NIL;
+};
+
+// HALT. With an interrupt already pending and IME off, the CPU doesn't sleep,
+// and the next fetch fails to move PC: the HALT bug.
+func:halt<B: Bus> = NIL(Cpu->:c, B->:bus) never fails {
+    if (!c.ime && raw bus.pending() != 0u8) { c.halt_bug = true; }
+    else { c.mode = Mode.Halted; }
+    pass NIL;
+};
+
+// STOP, by the Pan Docs' chart, less its Game Boy Color branches. It is two
+// bytes long unless an interrupt is pending. With a button held it doesn't stop
+// the machine: it is a HALT, or nothing at all if an interrupt is pending.
+//
+// The second byte is skipped when the CPU wakes. PC can't be seen before then,
+// except by a test that looks inside.
+func:stop<B: Bus> = NIL(Cpu->:c, B->:bus) never fails {
+    bool:held = raw bus.button_low();
+    bool:interrupt = raw bus.pending() != 0u8;
+    if (held) {
+        if (!interrupt) {
+            c.pc = c.pc +% 1u16;
+            c.mode = Mode.Halted;
+        }
+        pass NIL;
+    }
+    drop bus.stopping();
+    c.mode = Mode.Stopped;
+    c.stop_skips = !interrupt;
+    pass NIL;
+};
+
+// --- one opcode -------------------------------------------------------------------------------
+
+// The arms are in the order of the opcode table's four quarters. `(*)` is the
+// eleven opcodes the SM83 doesn't have, D3 DB DD E3 E4 EB EC ED F4 FC FD, which
+// lock it up. An opcode left out by mistake would land there too, and lock up
+// in its test.
+func:execute<B: Bus> = NIL(Cpu->:c, B->:bus, uint8:op) never fails {
+    uint8:mid = (op >> 3u8) & 7u8;      // bits 3-5: an operand, an operation or a condition
+    uint8:pair = (op >> 4u8) & 3u8;     // bits 4-5: a word operand
+    pick (op) {
+        // --- 00-3F: loads, increments, 16-bit work, relative jumps
+        (00hex) { },
+        (01hex, 11hex, 21hex, 31hex) {                                          // LD rr, n16
+            uint16:v = raw fetch16(c, bus);
+            drop set16(c, pair, v);
+        },
+        (02hex, 12hex, 22hex, 32hex) { drop bus.write(raw pointer(c, pair), c.a); },   // LD (rr), A
+        (0Ahex, 1Ahex, 2Ahex, 3Ahex) { c.a = raw bus.read(raw pointer(c, pair)); },    // LD A, (rr)
+        (03hex, 13hex, 23hex, 33hex) {                                          // INC rr
+            drop bus.idle();
+            drop set16(c, pair, raw get16(c, pair) +% 1u16);
+        },
+        (0Bhex, 1Bhex, 2Bhex, 3Bhex) {                                          // DEC rr
+            drop bus.idle();
+            drop set16(c, pair, raw get16(c, pair) -% 1u16);
+        },
+        (04hex, 0Chex, 14hex, 1Chex, 24hex, 2Chex, 34hex, 3Chex) {              // INC r
+            Byte:r = raw inc8(raw get8(c, bus, mid), c.f);
+            c.f = r.flags;
+            drop set8(c, bus, mid, r.value);
+        },
+        (05hex, 0Dhex, 15hex, 1Dhex, 25hex, 2Dhex, 35hex, 3Dhex) {              // DEC r
+            Byte:r = raw dec8(raw get8(c, bus, mid), c.f);
+            c.f = r.flags;
+            drop set8(c, bus, mid, r.value);
+        },
+        (06hex, 0Ehex, 16hex, 1Ehex, 26hex, 2Ehex, 36hex, 3Ehex) {              // LD r, n8
+            uint8:v = raw fetch8(c, bus);
+            drop set8(c, bus, mid, v);
+        },
+        (07hex, 0Fhex, 17hex, 1Fhex) { drop rotate_a(c, mid); },                // RLCA RRCA RLA RRA
+        (08hex) {                                                               // LD (n16), SP
+            uint16:at = raw fetch16(c, bus);
+            drop bus.write(at, raw low(c.sp));
+            drop bus.write(at +% 1u16, raw high(c.sp));
+        },
+        (09hex, 19hex, 29hex, 39hex) {                                          // ADD HL, rr
+            drop bus.idle();
+            Word:r = raw add16(raw hl(c), raw get16(c, pair), c.f);
+            c.f = r.flags;
+            drop set_hl(c, r.value);
+        },
+        (10hex) { drop stop(c, bus); },                                         // STOP
+        (18hex) { drop jump_relative(c, bus, true); },                          // JR e
+        (20hex, 28hex, 30hex, 38hex) {                                          // JR cc, e
+            drop jump_relative(c, bus, raw holds(c.f, mid & 3u8));
+        },
+        (27hex) {                                                               // DAA
+            Byte:r = raw daa(c.a, c.f);
+            c.a = r.value;
+            c.f = r.flags;
+        },
+        (2Fhex) { c.a = ~c.a; c.f.n = true; c.f.h = true; },                    // CPL
+        (37hex) { c.f.n = false; c.f.h = false; c.f.c = true; },                // SCF
+        (3Fhex) { c.f.n = false; c.f.h = false; c.f.c = !c.f.c; },              // CCF
+
+        // --- 40-BF: LD r, r and arithmetic on A
+        (76hex) { drop halt(c, bus); },                                         // HALT
+        (40hex..7Fhex) {                                                        // LD r, r
+            uint8:v = raw get8(c, bus, op & 7u8);
+            drop set8(c, bus, mid, v);
+        },
+        (80hex..0BFhex) { drop arithmetic(c, mid, raw get8(c, bus, op & 7u8)); },
+
+        // --- C0-FF: the stack, jumps, high memory
+        (0C0hex, 0C8hex, 0D0hex, 0D8hex) {                                      // RET cc
+            drop bus.idle();
+            if (raw holds(c.f, mid & 3u8)) { drop ret(c, bus); }
+        },
+        (0C1hex, 0D1hex, 0E1hex) { uint16:v = raw pop16(c, bus); drop set16(c, pair, v); },   // POP rr
+        (0F1hex) {                                                              // POP AF
+            uint16:v = raw pop16(c, bus);
+            c.a = raw high(v);
+            c.f = raw flags_from(raw low(v));
+        },
+        (0C5hex, 0D5hex, 0E5hex) { drop push16(c, bus, raw get16(c, pair)); },  // PUSH rr
+        (0F5hex) { drop push16(c, bus, raw word(c.a, raw flags_byte(c.f))); },  // PUSH AF
+        (0C2hex, 0CAhex, 0D2hex, 0DAhex) {                                      // JP cc, n16
+            drop jump(c, bus, raw holds(c.f, mid & 3u8));
+        },
+        (0C3hex) { drop jump(c, bus, true); },                                  // JP n16
+        (0E9hex) { c.pc = raw hl(c); },                                         // JP HL
+        (0C4hex, 0CChex, 0D4hex, 0DChex) {                                      // CALL cc, n16
+            drop call(c, bus, raw holds(c.f, mid & 3u8));
+        },
+        (0CDhex) { drop call(c, bus, true); },                                  // CALL n16
+        (0C9hex) { drop ret(c, bus); },                                 // RET
+        (0D9hex) { drop ret(c, bus); c.ime = true; },                   // RETI
+        (0C6hex, 0CEhex, 0D6hex, 0DEhex, 0E6hex, 0EEhex, 0F6hex, 0FEhex) {      // arithmetic on A, n8
+            drop arithmetic(c, mid, raw fetch8(c, bus));
+        },
+        (0C7hex, 0CFhex, 0D7hex, 0DFhex, 0E7hex, 0EFhex, 0F7hex, 0FFhex) {      // RST
+            drop push16(c, bus, c.pc);
+            c.pc = (op & 38hexu8) => uint16;
+        },
+        (0CBhex) { drop execute_cb(c, bus, raw fetch8(c, bus)); },              // the CB table
+        (0E0hex) { drop bus.write(raw word(0FFhexu8, raw fetch8(c, bus)), c.a); },   // LDH (n8), A
+        (0F0hex) { c.a = raw bus.read(raw word(0FFhexu8, raw fetch8(c, bus))); },    // LDH A, (n8)
+        (0E2hex) { drop bus.write(raw word(0FFhexu8, c.c), c.a); },             // LDH (C), A
+        (0F2hex) { c.a = raw bus.read(raw word(0FFhexu8, c.c)); },              // LDH A, (C)
+        (0EAhex) { drop bus.write(raw fetch16(c, bus), c.a); },                 // LD (n16), A
+        (0FAhex) { c.a = raw bus.read(raw fetch16(c, bus)); },                  // LD A, (n16)
+        (0E8hex) {                                                              // ADD SP, e
+            Word:r = raw add_signed(c.sp, raw fetch8(c, bus));
+            drop bus.idle();
+            drop bus.idle();
+            c.sp = r.value;
+            c.f = r.flags;
+        },
+        (0F8hex) {                                                              // LD HL, SP+e
+            Word:r = raw add_signed(c.sp, raw fetch8(c, bus));
+            drop bus.idle();
+            drop set_hl(c, r.value);
+            c.f = r.flags;
+        },
+        (0F9hex) { drop bus.idle(); c.sp = raw hl(c); },                        // LD SP, HL
+        (0F3hex) { c.ime = false; c.ei_delay = false; },                     // DI
+        (0FBhex) { c.ei_delay = true; },                                        // EI
+        (*)      { c.mode = Mode.Locked; }
+    }
+    pass NIL;
+};
+
+// --- interrupts --------------------------------------------------------------------------------
+
+// Take the highest-priority pending interrupt: five M-cycles, two idle, two to
+// push PC, one to jump.
+//
+// The line is chosen between the two pushes. If the first push lands on IE and
+// takes the last pending interrupt away, there is no line left and the CPU
+// jumps to 0000. If it leaves another one, that one is taken instead.
+func:interrupt<B: Bus> = NIL(Cpu->:c, B->:bus) never fails {
+    // After the HALT bug PC stands one short of where it should, and HALT is
+    // what the handler returns to.
+    if (c.halt_bug) { c.pc = c.pc -% 1u16; c.halt_bug = false; }
+    c.ime = false;
+    c.ei_delay = false;
+    drop bus.idle();
+    drop bus.idle();
+    drop push8(c, bus, raw high(c.pc));
+    uint8:lines = raw bus.pending();
+    drop push8(c, bus, raw low(c.pc));
+    c.pc = 0000hexu16;
+    for (uint8:line in 0u8..4u8) {
+        if (((lines >> line) & 1u8) != 0u8) {
+            drop bus.acknowledge(line);
+            c.pc = 0040hexu16 + ((line => uint16) << 3u16);
+            break;
+        }
+    }
+    drop bus.idle();
+    pass NIL;
+};
+
+// --- one step ------------------------------------------------------------------------------------
+
+pub func:cpu_step<B: Bus> = NIL(Cpu->:c, B->:bus) never fails {
+    pick (c.mode) {
+        (Mode.Running) { },
+        (Mode.Halted) {
+            if (raw bus.pending() == 0u8) { drop bus.idle(); pass NIL; }
+            c.mode = Mode.Running;
+        },
+        (Mode.Stopped) {
+            if (!(raw bus.button_low())) { drop bus.idle(); pass NIL; }
+            c.mode = Mode.Running;
+            if (c.stop_skips) { c.pc = c.pc +% 1u16; }
+        },
+        (Mode.Locked) { drop bus.idle(); pass NIL; }
+    }
+
+    if (c.ime && raw bus.pending() != 0u8) {
+        drop interrupt(c, bus);
+        pass NIL;
+    }
+
+    // If EI came just before, IME goes on after this instruction, unless this
+    // one is DI, which takes the delay away. A second EI doesn't start it over.
+    bool:enabling = c.ei_delay;
+    uint8:op = raw bus.read(c.pc);
+    if (c.halt_bug) { c.halt_bug = false; } else { c.pc = c.pc +% 1u16; }
+    drop execute(c, bus, op);
+    if (enabling && c.ei_delay) { c.ime = true; c.ei_delay = false; }
+    pass NIL;
+};

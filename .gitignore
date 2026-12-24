@@ -9,3 +9,5 @@
 *.sav
 /roms/
 /tests/vendor/
+# the pinned Nitpick toolchain (scripts/toolchain.sh)
+/.nitpick

@@ -1,0 +1,369 @@
+// The CPU's control behaviour that SingleStepTests/sm83 can't show: it runs one
+// instruction at a time with no interrupts, so EI's delay, interrupts, waking
+// from HALT, the HALT bug and most of STOP never happen in it.
+//
+// THESE ARE THIS PROJECT'S OWN TESTS, not an outside judge. Each says what the
+// Pan Docs say. Part 3's hardware tests (halt_bug and mooneye's interrupt tests)
+// decide later about EI, HALT and interrupts; nothing planned decides about STOP
+// or the missing opcodes. The three about a push landing on IE aren't in the Pan
+// Docs: they are what mooneye's `ie_push` checks.
+
+mod:control;
+
+use "../../.nitpick/lib/nio.npk".*;
+use "../../src/alu.npk".{flags_byte};
+use "../../src/cpu.npk".*;
+use "./flat_bus.npk".*;
+
+error:CannotPrint;
+
+struct:Tally = { int64:checks; int64:failed; };
+
+func:check = NIL(Tally->:t, NioW->:out, string:what, bool:ok) {
+    t.checks = t.checks + 1i64;
+    if (!ok) {
+        t.failed = t.failed + 1i64;
+        relay nio_line(out, `FAILED: &{what}`);
+    }
+    pass NIL;
+};
+
+// --- a machine with a program at 0100, SP at D000 and live interrupts ------------------
+
+struct:Machine = { Cpu:cpu; FlatBus:bus; };
+
+func:machine = Machine(fixed uint8[]:program, uint8:enabled, uint8:requested) never fails {
+    FlatBus:bus = raw flat_bus();
+    bus.live_interrupts = true;
+    for (int64:i in 0i64...program.len) { bus.ram[0100hexi64 + i] = program[i]; }
+    bus.ram[0FFFFhexi64] = enabled;
+    bus.ram[0FF0Fhexi64] = requested;
+    Cpu:c = raw cpu_after_boot(0u8);
+    c.a = 0u8;
+    c.b = 0u8;
+    c.sp = 0D000hexu16;
+    pass Machine{ cpu: c, bus: move(bus) };
+};
+
+func:steps = NIL(Machine->:m, int64:n) never fails {
+    for (int64:i in 0i64...n) { drop cpu_step(@m.cpu, @m.bus); }
+    pass NIL;
+};
+
+func:requested = uint8(Machine->:m) never fails { pass m.bus.ram[0FF0Fhexi64]; };
+func:request = NIL(Machine->:m, uint8:lines) never fails {
+    m.bus.ram[0FF0Fhexi64] = lines;
+    pass NIL;
+};
+
+// The word on top of the stack.
+func:pushed = uint16(Machine->:m) never fails {
+    int64:sp = m.cpu.sp => int64;
+    pass ((m.bus.ram[sp + 1i64] => uint16) << 8u16) | (m.bus.ram[sp] => uint16);
+};
+
+// --- EI, DI and RETI ---------------------------------------------------------------------
+
+func:enabling = NIL(Tally->:t, NioW->:out) {
+    uint8[3]:ei_inc = [0FBhexu8, 3Chexu8, 3Chexu8];                 // EI; INC A; INC A
+    Machine:m = raw machine(ei_inc[0i64...3i64], 1u8, 1u8);
+    drop steps(@m, 1i64);
+    relay check(t, out, "EI leaves IME off at first", !m.cpu.ime);
+    drop steps(@m, 1i64);
+    relay check(t, out, "the instruction after EI runs, then IME is on",
+        m.cpu.ime && m.cpu.a == 1u8 && m.cpu.pc == 0102hexu16);
+    drop steps(@m, 1i64);
+    relay check(t, out, "the interrupt comes after the instruction that follows EI",
+        m.cpu.pc == 0040hexu16 && m.cpu.a == 1u8 && raw pushed(@m) == 0102hexu16);
+    relay check(t, out, "taking it turns IME off and clears its bit in IF",
+        !m.cpu.ime && raw requested(@m) == 0u8);
+
+    uint8[3]:ei_di = [0FBhexu8, 0F3hexu8, 3Chexu8];                 // EI; DI; INC A
+    Machine:n = raw machine(ei_di[0i64...3i64], 1u8, 1u8);
+    drop steps(@n, 3i64);
+    relay check(t, out, "EI then DI lets no interrupt in",
+        !n.cpu.ime && n.cpu.a == 1u8 && n.cpu.pc == 0103hexu16 && raw requested(@n) == 1u8);
+
+    uint8[4]:ei_ei = [0FBhexu8, 0FBhexu8, 0FBhexu8, 0FBhexu8];      // EI, four times
+    Machine:o = raw machine(ei_ei[0i64...4i64], 3u8, 3u8);
+    drop steps(@o, 3i64);
+    relay check(t, out, "a second EI doesn't start the delay over",
+        o.cpu.pc == 0040hexu16 && raw pushed(@o) == 0102hexu16);
+    drop steps(@o, 3i64);
+    relay check(t, out, "and doesn't turn IME back on inside the handler",
+        !o.cpu.ime && o.cpu.pc == 0043hexu16 && raw requested(@o) == 2u8);
+
+    Machine:q = raw machine(ei_ei[0i64...1i64], 3u8, 0u8);          // EI with IME already on
+    q.cpu.ime = true;
+    drop steps(@q, 1i64);
+    drop request(@q, 3u8);
+    drop steps(@q, 3i64);
+    relay check(t, out, "nor does an EI that ran with IME already on",
+        !q.cpu.ime && q.cpu.pc == 0042hexu16 && raw requested(@q) == 2u8);
+
+    uint8[1]:reti = [0D9hexu8];                                     // RETI
+    Machine:p = raw machine(reti[0i64...1i64], 1u8, 1u8);
+    p.cpu.sp = 0CFFEhexu16;
+    p.bus.ram[0CFFEhexi64] = 34hexu8;
+    p.bus.ram[0CFFFhexi64] = 12hexu8;
+    drop steps(@p, 1i64);
+    relay check(t, out, "RETI returns with IME on", p.cpu.ime && p.cpu.pc == 1234hexu16);
+    drop steps(@p, 1i64);
+    relay check(t, out, "and a waiting interrupt comes at once",
+        p.cpu.pc == 0040hexu16 && raw pushed(@p) == 1234hexu16);
+    pass NIL;
+};
+
+// --- taking an interrupt --------------------------------------------------------------------
+
+func:interrupts = NIL(Tally->:t, NioW->:out) {
+    uint8[1]:nop = [0u8];
+    for (uint8:line in 0u8..4u8) {
+        uint8:bit = 1u8 << line;
+        Machine:m = raw machine(nop[0i64...1i64], bit, 1Fhexu8);
+        m.cpu.ime = true;
+        drop steps(@m, 1i64);
+        relay check(t, out, `interrupt &{line} jumps to its own address and clears its own bit`,
+            m.cpu.pc == 0040hexu16 + ((line => uint16) * 8u16) && raw requested(@m) == (1Fhexu8 ^ bit));
+
+        // Every line from this one up is waiting: the lowest wins.
+        uint8:from_here = (1Fhexu8 << line) & 1Fhexu8;
+        Machine:n = raw machine(nop[0i64...1i64], 1Fhexu8, from_here);
+        n.cpu.ime = true;
+        drop steps(@n, 1i64);
+        relay check(t, out, `interrupt &{line} goes before the ones above it`,
+            n.cpu.pc == 0040hexu16 + ((line => uint16) * 8u16));
+    }
+
+    Machine:off = raw machine(nop[0i64...1i64], 1Fhexu8, 1Fhexu8);
+    drop steps(@off, 1i64);
+    relay check(t, out, "with IME off nothing is taken", off.cpu.pc == 0101hexu16);
+    Machine:none = raw machine(nop[0i64...1i64], 15hexu8, 0Ahexu8);
+    none.cpu.ime = true;
+    drop steps(@none, 1i64);
+    relay check(t, out, "a request that isn't enabled is not taken", none.cpu.pc == 0101hexu16);
+
+    Machine:m = raw machine(nop[0i64...1i64], 4u8, 4u8);
+    m.cpu.ime = true;
+    m.cpu.pc = 1234hexu16;
+    drop flat_restart(@m.bus);
+    drop steps(@m, 1i64);
+    relay check(t, out, "it takes five M-cycles: two idle, two pushes, one idle",
+        m.bus.cycles == 5i64
+        && m.bus.log[0i64].pins == Pins.Idle && m.bus.log[1i64].pins == Pins.Idle
+        && m.bus.log[2i64].pins == Pins.Write && m.bus.log[2i64].addr == 0CFFFhexu16 && m.bus.log[2i64].data == 12hexu8
+        && m.bus.log[3i64].pins == Pins.Write && m.bus.log[3i64].addr == 0CFFEhexu16 && m.bus.log[3i64].data == 34hexu8
+        && m.bus.log[4i64].pins == Pins.Idle);
+
+    // SP at 0000 puts the high byte of PC on IE.
+    Machine:gone = raw machine(nop[0i64...1i64], 4u8, 4u8);
+    gone.cpu.ime = true;
+    gone.cpu.pc = 0200hexu16;
+    gone.cpu.sp = 0u16;
+    drop steps(@gone, 1i64);
+    relay check(t, out, "a first push that disables the interrupt sends the CPU to 0000",
+        gone.cpu.pc == 0u16 && raw requested(@gone) == 4u8 && !gone.cpu.ime);
+
+    Machine:swapped = raw machine(nop[0i64...1i64], 4u8, 6u8);
+    swapped.cpu.ime = true;
+    swapped.cpu.pc = 0200hexu16;
+    swapped.cpu.sp = 0u16;
+    drop steps(@swapped, 1i64);
+    relay check(t, out, "a first push that enables another one instead sends it there",
+        swapped.cpu.pc == 0048hexu16 && raw requested(@swapped) == 4u8);
+
+    // SP at 0001 puts the low byte there, which is too late.
+    Machine:late = raw machine(nop[0i64...1i64], 4u8, 4u8);
+    late.cpu.ime = true;
+    late.cpu.pc = 0200hexu16;
+    late.cpu.sp = 1u16;
+    drop steps(@late, 1i64);
+    relay check(t, out, "the second push is too late to change it",
+        late.cpu.pc == 0050hexu16 && raw requested(@late) == 0u8);
+    pass NIL;
+};
+
+// --- HALT ---------------------------------------------------------------------------------------
+
+func:halting = NIL(Tally->:t, NioW->:out) {
+    uint8[2]:halt_inc = [76hexu8, 3Chexu8];                         // HALT; INC A
+    Machine:m = raw machine(halt_inc[0i64...2i64], 1u8, 0u8);
+    m.cpu.ime = true;
+    drop steps(@m, 1i64);
+    drop flat_restart(@m.bus);
+    drop steps(@m, 10i64);
+    relay check(t, out, "HALT sleeps, one idle M-cycle at a time",
+        m.cpu.mode == Mode.Halted && m.bus.cycles == 10i64 && m.bus.log[9i64].pins == Pins.Idle);
+    drop request(@m, 2u8);
+    drop steps(@m, 1i64);
+    relay check(t, out, "a request that isn't enabled doesn't wake it", m.cpu.mode == Mode.Halted);
+    drop request(@m, 1u8);
+    drop steps(@m, 1i64);
+    relay check(t, out, "with IME on it wakes into the handler, to return after the HALT",
+        m.cpu.pc == 0040hexu16 && raw pushed(@m) == 0101hexu16 && m.cpu.a == 0u8);
+
+    Machine:n = raw machine(halt_inc[0i64...2i64], 1u8, 0u8);
+    drop steps(@n, 2i64);
+    drop request(@n, 1u8);
+    drop steps(@n, 1i64);
+    relay check(t, out, "with IME off it wakes and goes on, and the request stays",
+        n.cpu.mode == Mode.Running && n.cpu.a == 1u8 && n.cpu.pc == 0102hexu16 && raw requested(@n) == 1u8);
+    pass NIL;
+};
+
+func:halt_bug = NIL(Tally->:t, NioW->:out) {
+    uint8[2]:halt_inc = [76hexu8, 3Chexu8];                         // HALT; INC A
+    Machine:l = raw machine(halt_inc[0i64...2i64], 1u8, 0u8);
+    l.cpu.ime = true;
+    l.bus.raise_after = 1i64;
+    l.bus.raise_lines = 1u8;
+    drop steps(@l, 2i64);
+    relay check(t, out, "an interrupt that arrives during the HALT, with IME on, is no bug",
+        l.cpu.pc == 0040hexu16 && raw pushed(@l) == 0101hexu16);
+
+    Machine:m = raw machine(halt_inc[0i64...2i64], 1u8, 1u8);
+    drop steps(@m, 3i64);
+    relay check(t, out, "the byte after a bugged HALT is read twice",
+        m.cpu.a == 2u8 && m.cpu.pc == 0102hexu16);
+
+    uint8[3]:halt_ld = [76hexu8, 06hexu8, 04hexu8];                 // HALT; LD B, 04. Read as LD B, 06; INC B
+    Machine:n = raw machine(halt_ld[0i64...3i64], 1u8, 1u8);
+    drop steps(@n, 3i64);
+    relay check(t, out, "so an operand can be its own opcode", n.cpu.b == 7u8 && n.cpu.pc == 0103hexu16);
+
+    uint8[2]:halt_rst = [76hexu8, 0EFhexu8];                        // HALT; RST 28
+    Machine:o = raw machine(halt_rst[0i64...2i64], 1u8, 1u8);
+    drop steps(@o, 2i64);
+    relay check(t, out, "an RST there returns to itself",
+        o.cpu.pc == 0028hexu16 && raw pushed(@o) == 0101hexu16);
+
+    uint8[2]:halt_halt = [76hexu8, 76hexu8];                        // HALT; HALT
+    Machine:p = raw machine(halt_halt[0i64...2i64], 1u8, 1u8);
+    drop steps(@p, 20i64);
+    relay check(t, out, "a second HALT there never gets past itself", p.cpu.pc == 0101hexu16);
+
+    uint8[3]:ei_halt = [0FBhexu8, 76hexu8, 3Chexu8];                // EI; HALT; INC A
+    Machine:q = raw machine(ei_halt[0i64...3i64], 1u8, 1u8);
+    q.bus.ram[0040hexi64] = 0D9hexu8;                               // the handler: RETI
+    drop steps(@q, 3i64);
+    relay check(t, out, "EI then HALT: the handler's return address is the HALT",
+        q.cpu.pc == 0040hexu16 && raw pushed(@q) == 0101hexu16);
+    drop steps(@q, 5i64);
+    relay check(t, out, "and the HALT sleeps when it's run again",
+        q.cpu.mode == Mode.Halted && q.cpu.a == 0u8);
+    pass NIL;
+};
+
+// --- STOP: the DMG's four ends of the Pan Docs' chart ------------------------------------------------
+
+func:stopping = NIL(Tally->:t, NioW->:out) {
+    uint8[3]:stop_inc = [10hexu8, 3Chexu8, 04hexu8];                // STOP and its second byte; INC B
+
+    Machine:m = raw machine(stop_inc[0i64...3i64], 1u8, 0u8);
+    drop steps(@m, 5i64);
+    relay check(t, out, "STOP stops, and resets DIV",
+        m.cpu.mode == Mode.Stopped && m.bus.stops == 1i64);
+    drop request(@m, 1u8);
+    drop steps(@m, 1i64);
+    relay check(t, out, "an interrupt doesn't end it", m.cpu.mode == Mode.Stopped);
+    m.bus.button = true;
+    drop steps(@m, 1i64);
+    relay check(t, out, "a button does, and the second byte is skipped",
+        m.cpu.mode == Mode.Running && m.cpu.a == 0u8 && m.cpu.b == 1u8 && m.cpu.pc == 0103hexu16);
+
+    Machine:n = raw machine(stop_inc[0i64...3i64], 1u8, 1u8);
+    drop steps(@n, 5i64);
+    relay check(t, out, "with an interrupt pending it stops too, and resets DIV",
+        n.cpu.mode == Mode.Stopped && n.bus.stops == 1i64);
+    n.bus.button = true;
+    drop steps(@n, 1i64);
+    relay check(t, out, "and the second byte runs", n.cpu.a == 1u8 && n.cpu.pc == 0102hexu16);
+
+    Machine:o = raw machine(stop_inc[0i64...3i64], 1u8, 0u8);
+    o.bus.button = true;
+    drop steps(@o, 3i64);
+    relay check(t, out, "with a button held it's a two-byte HALT, and DIV isn't reset",
+        o.cpu.mode == Mode.Halted && o.bus.stops == 0i64);
+    drop request(@o, 1u8);
+    drop steps(@o, 1i64);
+    relay check(t, out, "which an interrupt ends", o.cpu.a == 0u8 && o.cpu.b == 1u8 && o.cpu.pc == 0103hexu16);
+
+    Machine:p = raw machine(stop_inc[0i64...3i64], 1u8, 1u8);
+    p.bus.button = true;
+    drop steps(@p, 2i64);
+    relay check(t, out, "with both it does nothing and is one byte long",
+        p.cpu.mode == Mode.Running && p.cpu.a == 1u8 && p.cpu.pc == 0102hexu16 && p.bus.stops == 0i64);
+    pass NIL;
+};
+
+// --- the opcodes that don't exist, and the state after boot -----------------------------------------------
+
+func:locking = NIL(Tally->:t, NioW->:out) {
+    uint8[11]:missing = [0D3hexu8, 0DBhexu8, 0DDhexu8, 0E3hexu8, 0E4hexu8, 0EBhexu8, 0EChexu8, 0EDhexu8,
+        0F4hexu8, 0FChexu8, 0FDhexu8];
+    for (uint8:op in missing) {
+        uint8[2]:program = [op, 3Chexu8];
+        Machine:m = raw machine(program[0i64...2i64], 1u8, 0u8);
+        m.cpu.ime = true;
+        drop steps(@m, 1i64);
+        drop request(@m, 1u8);
+        m.bus.button = true;
+        drop flat_restart(@m.bus);
+        drop steps(@m, 20i64);
+        bool:asleep = true;
+        for (int64:i in 0i64...20i64) { if (m.bus.log[i].pins != Pins.Idle) { asleep = false; } }
+        relay check(t, out, `opcode &{op} locks the CPU up for good`,
+            m.cpu.mode == Mode.Locked && asleep && m.cpu.a == 0u8 && raw requested(@m) == 1u8);
+    }
+    pass NIL;
+};
+
+func:booting = NIL(Tally->:t, NioW->:out) {
+    Cpu:c = raw cpu_after_boot(0E7hexu8);
+    relay check(t, out, "after boot AF is 01B0", c.a == 1u8 && raw flags_byte(c.f) == 0B0hexu8);
+    relay check(t, out, "BC is 0013 and DE is 00D8",
+        c.b == 0u8 && c.c == 13hexu8 && c.d == 0u8 && c.e == 0D8hexu8);
+    relay check(t, out, "HL is 014D, SP is FFFE and PC is 0100",
+        c.h == 1u8 && c.l == 4Dhexu8 && c.sp == 0FFFEhexu16 && c.pc == 0100hexu16);
+    Cpu:z = raw cpu_after_boot(0u8);
+    relay check(t, out, "with a header checksum of 00, F is 80", raw flags_byte(z.f) == 80hexu8);
+    pass NIL;
+};
+
+func:main = int32(cstring[]:_~argv) {
+    NioW:out = raw nio_stdout();
+    Tally:t = Tally{ checks: 0i64, failed: 0i64 };
+    enabling(@t, @out) ?! CannotPrint;
+    interrupts(@t, @out) ?! CannotPrint;
+    halting(@t, @out) ?! CannotPrint;
+    halt_bug(@t, @out) ?! CannotPrint;
+    stopping(@t, @out) ?! CannotPrint;
+    locking(@t, @out) ?! CannotPrint;
+    booting(@t, @out) ?! CannotPrint;
+    nio_line(@out, `&{t.checks - t.failed} of &{t.checks} control checks passed`) ?! CannotPrint;
+    nio_end(@out) ?! CannotPrint;
+    if (t.failed != 0i64) { exit 1i32; }
+    exit 0i32;
+};
+
+func:failsafe = int32(Error:e) {
+    pick (e) {
+        (CannotPrint)        { exit 10i32; },
+        (IntOverflow)        { exit 20i32; },
+        (OutOfBounds)        { exit 21i32; },
+        (ShiftRange)         { exit 22i32; },
+        (DivByZero)          { exit 23i32; },
+        (DivOverflow)        { exit 24i32; },
+        (RequiresViolated)   { exit 25i32; },
+        (EnsuresViolated)    { exit 26i32; },
+        (DecreasesViolated)  { exit 27i32; },
+        (HeapOom)            { exit 28i32; },
+        (HeapBadRequest)     { exit 29i32; },
+        (WildLeak)           { exit 30i32; },
+        (Unreachable)        { exit 31i32; },
+        (StackExhausted)     { exit 32i32; },
+        (MachineFault)       { exit 33i32; },
+        (*)                  { exit 99i32; }
+    }
+    exit 99i32;
+};

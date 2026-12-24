@@ -1,0 +1,94 @@
+// The test bus: 64 KiB of flat RAM and a record of what every M-cycle did.
+//
+// There are no registers and no mapping, which is what SingleStepTests/sm83
+// assumes. `live_interrupts` makes two addresses count as the interrupt
+// registers (FFFF as IE, FF0F as IF) for the tests that need them.
+
+mod:flat_bus;
+
+use "../../src/bus.npk".{Bus};
+
+// What an M-cycle did. An idle one repeats the address and data of the last
+// access, as the test set writes it; the hardware promises nothing about them.
+pub enum:Pins = { Idle; Read; Write; };
+
+pub struct:Cycle = { uint16:addr; uint8:data; Pins:pins; };
+
+pub fixed int64:LOG_SIZE = 32i64;
+
+pub struct:FlatBus = {
+    buffer:ram;
+    Cycle[32]:log;              // the first LOG_SIZE M-cycles since `flat_restart`
+    int64:cycles;               // how many there were
+    uint16:addr;                // the last access, for the idle cycles after it
+    uint8:data;
+    bool:live_interrupts;
+    int64:raise_after;          // request `raise_lines` at the end of this M-cycle, counted from 1
+    uint8:raise_lines;
+    bool:button;                // what `button_low` answers
+    int64:stops;                // how many times STOP mode began
+};
+
+pub func:flat_bus = FlatBus() never fails {
+    pass FlatBus{
+        ram: buffer_new(65536i64), log: [], cycles: 0i64, addr: 0u16, data: 0u8,
+        live_interrupts: false, raise_after: 0i64, raise_lines: 0u8, button: false, stops: 0i64
+    };
+};
+
+pub func:flat_restart = NIL(FlatBus->:b) never fails {
+    b.cycles = 0i64;
+    b.addr = 0u16;
+    b.data = 0u8;
+    pass NIL;
+};
+
+func:record = NIL(FlatBus->:b, Pins:pins) never fails {
+    if (b.cycles < LOG_SIZE) {
+        b.log[b.cycles] = Cycle{ addr: b.addr, data: b.data, pins: pins };
+    }
+    b.cycles = b.cycles + 1i64;
+    if (b.cycles == b.raise_after) {
+        b.ram[0FF0Fhexi64] = b.ram[0FF0Fhexi64] | b.raise_lines;
+    }
+    pass NIL;
+};
+
+impl:FlatBus:Bus = {
+    func:read = uint8(FlatBus->:self, uint16:addr) never fails {
+        self.addr = addr;
+        self.data = self.ram[addr => int64];
+        drop record(self, Pins.Read);
+        pass self.data;
+    };
+
+    func:write = NIL(FlatBus->:self, uint16:addr, uint8:value) never fails {
+        self.addr = addr;
+        self.data = value;
+        self.ram[addr => int64] = value;
+        drop record(self, Pins.Write);
+        pass NIL;
+    };
+
+    func:idle = NIL(FlatBus->:self) never fails {
+        drop record(self, Pins.Idle);
+        pass NIL;
+    };
+
+    func:pending = uint8(FlatBus->:self) never fails {
+        if (!self.live_interrupts) { pass 0u8; }
+        pass self.ram[0FFFFhexi64] & self.ram[0FF0Fhexi64] & 1Fhexu8;
+    };
+
+    func:acknowledge = NIL(FlatBus->:self, uint8:line) never fails {
+        self.ram[0FF0Fhexi64] = self.ram[0FF0Fhexi64] & ~(1u8 << (line & 7u8));
+        pass NIL;
+    };
+
+    func:button_low = bool(FlatBus->:self) never fails { pass self.button; };
+
+    func:stopping = NIL(FlatBus->:self) never fails {
+        self.stops = self.stops + 1i64;
+        pass NIL;
+    };
+};

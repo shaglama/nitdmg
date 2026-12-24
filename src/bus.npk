@@ -1,0 +1,44 @@
+// The CPU's side of the machine: everything the SM83 can do to the rest of the
+// Game Boy, and everything the rest can tell the SM83.
+//
+// THE BUS IS THE CLOCK. The CPU keeps no count of time. Each call to `read`,
+// `write` or `idle` is one M-cycle (4 T-cycles), so a machine that moves its
+// timers, its DMA and its PPU forward by one M-cycle inside each of the three
+// is in step with the CPU at every access, in the middle of an instruction as
+// much as between two. The other four take no time.
+//
+// The CPU is generic over this trait, so each machine gets a copy of the CPU
+// with its own bus compiled in, and a test bus costs the real one nothing.
+
+mod:bus;
+
+pub trait:Bus = {
+    // --- one M-cycle each --------------------------------------------------
+
+    // Read the byte at `addr`.
+    func:read = uint8(Self->:self, uint16:addr) never fails;
+
+    // Write `value` to `addr`.
+    func:write = NIL(Self->:self, uint16:addr, uint8:value) never fails;
+
+    // The CPU works inside itself for an M-cycle and leaves the bus alone. It
+    // is also what time passing in HALT and STOP looks like from here.
+    func:idle = NIL(Self->:self) never fails;
+
+    // --- the interrupt lines, no time ----------------------------------------
+
+    // The interrupts both requested and enabled, IF & IE, in bits 0 to 4.
+    func:pending = uint8(Self->:self) never fails;
+
+    // The CPU is taking interrupt `line` (0 to 4): clear its bit in IF.
+    func:acknowledge = NIL(Self->:self, uint8:line) never fails;
+
+    // --- STOP, no time -------------------------------------------------------
+
+    // Is a joypad line low: a button held, in a row that JOYP selects?
+    func:button_low = bool(Self->:self) never fails;
+
+    // STOP mode begins: DIV is reset, and the clock behind it stands still
+    // until a joypad line goes low.
+    func:stopping = NIL(Self->:self) never fails;
+};

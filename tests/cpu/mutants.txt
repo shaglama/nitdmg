@@ -1,0 +1,59 @@
+# One fault a line, to see whether the tests notice:
+#
+#   FILE :: what's there ==> what goes in its place
+#
+# scripts/mutants.sh builds each one and runs the CPU's tests on it. The text
+# must occur exactly once in the file.
+#
+# --- arithmetic
+src/alu.npk :: uint32:low = ((x & 0FFFhexu16) ==> uint32:low = ((x & 0FFhexu16)
+src/alu.npk :: h: low > 0Fhexu16 ==> h: low > 0Ehexu16
+src/alu.npk :: c: sum > 0FFhexu16 ==> c: sum > 100hexu16
+src/alu.npk :: ((x & 0Fhexu8) => uint16) < low ==> ((x & 0Fhexu8) => uint16) <= low
+src/alu.npk :: (x => uint16) < take ==> (x => uint16) <= take
+src/alu.npk :: uint16:take = (y => uint16) + one ==> uint16:take = (y => uint16)
+src/alu.npk :: (a & 0Fhexu8) > 9u8 ==> (a & 0Fhexu8) > 10u8
+src/alu.npk :: a > 99hexu8 ==> a >= 99hexu8
+src/alu.npk :: n: f.n, h: false, c: c ==> n: f.n, h: f.h, c: c
+src/alu.npk :: is (f.n) : a -% adjust : a +% adjust ==> a +% adjust
+src/alu.npk :: n: false, h: (x & 0Fhexu8) == 0Fhexu8, c: f.c ==> n: false, h: (x & 0Fhexu8) == 0Fhexu8, c: false
+src/alu.npk :: n: false, h: true, c: false ==> n: false, h: false, c: false
+src/alu.npk :: n: false, h: true, c: f.c ==> n: false, h: true, c: false
+src/alu.npk :: is (carry)  : right ==> is (bottom)  : right
+src/alu.npk :: is (top)    : right ==> is (carry)    : right
+src/alu.npk :: (x << 4u8) | (x >> 4u8), false ==> (x << 4u8) | (x >> 4u8), top
+src/alu.npk :: z: f.z, n: false, h: low > 0FFFhexu32 ==> z: (x +% y) == 0u16, n: false, h: low > 0FFFhexu32
+src/alu.npk :: z: false, n: false, h: f.h, c: f.c ==> z: f.z, n: false, h: f.h, c: f.c
+src/alu.npk :: is (e >= 80hexu8) ==> is (e > 80hexu8)
+src/alu.npk :: n: (b & 40hexu8) != 0u8 ==> n: false
+# --- the instruction set
+src/cpu.npk :: (2u8) { drop set_hl(c, at +% 1u16); } ==> (2u8) { drop set_hl(c, at +% 2u16); }
+src/cpu.npk :: (3u8) { drop set_hl(c, at -% 1u16); } ==> (3u8) { }
+src/cpu.npk :: if (which != 7u8) { c.a = r.value; } ==> c.a = r.value;
+src/cpu.npk :: c.f = Flags{ z: false, n: false, h: false, c: r.flags.c }; ==> c.f = r.flags;
+src/cpu.npk :: drop bus.write(at +% 1u16, raw high(c.sp)); ==> drop bus.write(at -% 1u16, raw high(c.sp));
+src/cpu.npk :: c.f.c = !c.f.c; ==> c.f.c = false;
+src/cpu.npk :: drop ret(c, bus); c.ime = true; ==> drop ret(c, bus);
+src/cpu.npk :: c.pc = (op & 38hexu8) => uint16; ==> c.pc = (op & 30hexu8) => uint16;
+src/cpu.npk :: x & ~(1u8 << n) ==> x ^ (1u8 << n)
+src/cpu.npk :: (0F3hex) { c.ime = false; c.ei_delay = false; } ==> (0F3hex) { c.ei_delay = false; }
+src/cpu.npk :: (76hex) { drop halt(c, bus); } ==> (76hex) { }
+# --- when things happen on the bus
+src/cpu.npk :: (0F9hex) { drop bus.idle(); c.sp ==> (0F9hex) { c.sp
+src/cpu.npk :: drop push8(c, bus, raw high(v)); ==> drop bus.idle(); drop push8(c, bus, raw high(v));
+# --- EI, HALT, STOP and interrupts
+src/cpu.npk :: if (enabling && c.ei_delay) { ==> if (c.ei_delay) {
+src/cpu.npk ::     c.ei_delay = false; ==>     
+src/cpu.npk :: if (!c.ime && raw bus.pending() != 0u8) { c.halt_bug = true; } ==> if (raw bus.pending() != 0u8) { c.halt_bug = true; }
+src/cpu.npk :: if (!c.ime && raw bus.pending() != 0u8) { c.halt_bug = true; } ==> if (false) { }
+src/cpu.npk :: if (c.halt_bug) { c.pc = c.pc -% 1u16; c.halt_bug = false; } ==> c.halt_bug = false;
+src/cpu.npk :: for (uint8:line in 0u8..4u8) ==> for (uint8:line in 0u8...4u8)
+src/cpu.npk :: c.pc = 0000hexu16; ==> 
+src/cpu.npk :: drop bus.acknowledge(line); ==> 
+src/cpu.npk :: uint8:lines = raw bus.pending(); ==> uint8:lines = raw bus.pending(); drop bus.idle();
+src/cpu.npk :: if (c.stop_skips) { c.pc = c.pc +% 1u16; } ==> 
+src/cpu.npk :: c.stop_skips = !interrupt; ==> c.stop_skips = true;
+src/cpu.npk :: drop bus.stopping(); ==> 
+src/cpu.npk :: if (!(raw bus.button_low())) { ==> if (!(raw bus.button_low()) && raw bus.pending() == 0u8) {
+src/cpu.npk :: (*)      { c.mode = Mode.Locked; } ==> (*)      { }
+src/cpu.npk :: (Mode.Locked) { drop bus.idle(); pass NIL; } ==> (Mode.Locked) { c.mode = Mode.Running; }

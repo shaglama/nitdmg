@@ -1,0 +1,174 @@
+// The SM83's arithmetic: values and flags in, a value and flags out.
+//
+// Every function here is `pure` and `never fails`. None of them knows about the
+// CPU or the bus, so each can be read on its own against a public description of
+// the instruction it serves.
+//
+// Two kinds of arithmetic, on purpose. What the hardware does modulo 256 or
+// 65,536 is written with the wrapping operators (`+%`, `-%`). A sum formed only
+// to look at its carry is written with the checked `+` in a type wide enough to
+// hold it; scripts/prove.sh has Z3 show that none of those checks can fire.
+
+mod:alu;
+
+// The four flags, each a field of its own, so there's no low nibble of F to
+// keep at zero: `flags_byte` can't make one that isn't.
+#[derive(Copy)]
+pub struct:Flags = {
+    bool:z;    // the result was zero
+    bool:n;    // the last operation subtracted
+    bool:h;    // a carry or borrow crossed bit 3 (bit 11 in 16-bit additions)
+    bool:c;    // a carry or borrow crossed the top bit, or a bit was shifted out
+};
+
+#[derive(Copy)]
+pub struct:Byte = { uint8:value; Flags:flags; };
+
+#[derive(Copy)]
+pub struct:Word = { uint16:value; Flags:flags; };
+
+// --- F as a byte: Z N H C and four zeros ---------------------------------------
+
+pub func:flags_byte = uint8(Flags:f) pure never fails
+    ensures (result & 0Fhexu8) == 0u8 {
+    uint8:z = is (f.z) : 80hexu8 : 0u8;
+    uint8:n = is (f.n) : 40hexu8 : 0u8;
+    uint8:h = is (f.h) : 20hexu8 : 0u8;
+    uint8:c = is (f.c) : 10hexu8 : 0u8;
+    pass z | n | h | c;
+};
+
+// The low nibble of `b` is dropped, as POP AF drops it.
+pub func:flags_from = Flags(uint8:b) pure never fails {
+    pass Flags{
+        z: (b & 80hexu8) != 0u8,
+        n: (b & 40hexu8) != 0u8,
+        h: (b & 20hexu8) != 0u8,
+        c: (b & 10hexu8) != 0u8
+    };
+};
+
+// --- 8-bit arithmetic --------------------------------------------------------------
+
+// ADD, and ADC with the carry flag as `carry`.
+pub func:add8 = Byte(uint8:x, uint8:y, bool:carry) pure never fails {
+    uint16:one = is (carry) : 1u16 : 0u16;
+    uint16:sum = (x => uint16) + (y => uint16) + one;
+    uint16:low = ((x & 0Fhexu8) => uint16) + ((y & 0Fhexu8) => uint16) + one;
+    uint8:r = sum =>! uint8;
+    pass Byte{ value: r, flags: Flags{ z: r == 0u8, n: false, h: low > 0Fhexu16, c: sum > 0FFhexu16 } };
+};
+
+// SUB and CP, and SBC with the carry flag as `borrow`.
+pub func:sub8 = Byte(uint8:x, uint8:y, bool:borrow) pure never fails {
+    uint16:one = is (borrow) : 1u16 : 0u16;
+    uint16:take = (y => uint16) + one;
+    uint16:low = ((y & 0Fhexu8) => uint16) + one;
+    uint8:r = ((x => uint16) -% take) =>! uint8;
+    pass Byte{ value: r, flags: Flags{
+        z: r == 0u8, n: true, h: ((x & 0Fhexu8) => uint16) < low, c: (x => uint16) < take } };
+};
+
+// INC and DEC on a byte leave the carry flag as it was.
+pub func:inc8 = Byte(uint8:x, Flags:f) pure never fails {
+    uint8:r = x +% 1u8;
+    pass Byte{ value: r, flags: Flags{ z: r == 0u8, n: false, h: (x & 0Fhexu8) == 0Fhexu8, c: f.c } };
+};
+
+pub func:dec8 = Byte(uint8:x, Flags:f) pure never fails {
+    uint8:r = x -% 1u8;
+    pass Byte{ value: r, flags: Flags{ z: r == 0u8, n: true, h: (x & 0Fhexu8) == 0u8, c: f.c } };
+};
+
+// DAA: put A right after an addition or subtraction of two BCD numbers, going
+// by what the flags say the operation did.
+pub func:daa = Byte(uint8:a, Flags:f) pure never fails {
+    uint8:adjust = 0u8;
+    bool:c = f.c;
+    if (f.h || (!f.n && (a & 0Fhexu8) > 9u8)) { adjust = 06hexu8; }
+    if (f.c || (!f.n && a > 99hexu8)) { adjust = adjust | 60hexu8; c = true; }
+    uint8:r = is (f.n) : a -% adjust : a +% adjust;
+    pass Byte{ value: r, flags: Flags{ z: r == 0u8, n: f.n, h: false, c: c } };
+};
+
+// --- 8-bit logic ----------------------------------------------------------------------
+
+pub func:and8 = Byte(uint8:x, uint8:y) pure never fails {
+    uint8:r = x & y;
+    pass Byte{ value: r, flags: Flags{ z: r == 0u8, n: false, h: true, c: false } };
+};
+
+pub func:xor8 = Byte(uint8:x, uint8:y) pure never fails {
+    uint8:r = x ^ y;
+    pass Byte{ value: r, flags: Flags{ z: r == 0u8, n: false, h: false, c: false } };
+};
+
+pub func:or8 = Byte(uint8:x, uint8:y) pure never fails {
+    uint8:r = x | y;
+    pass Byte{ value: r, flags: Flags{ z: r == 0u8, n: false, h: false, c: false } };
+};
+
+// BIT: is bit `n` of `x` clear? The value is `x` itself; only the flags matter.
+pub func:bit8 = Byte(uint8:x, uint8:n, Flags:f) pure never fails
+    requires n < 8u8 {
+    pass Byte{ value: x, flags: Flags{ z: ((x >> n) & 1u8) == 0u8, n: false, h: true, c: f.c } };
+};
+
+// --- rotates and shifts -----------------------------------------------------------------
+
+// What every rotate and shift does to the flags: `out` is the bit that left.
+func:shifted = Byte(uint8:r, bool:out) pure never fails {
+    pass Byte{ value: r, flags: Flags{ z: r == 0u8, n: false, h: false, c: out } };
+};
+
+// The eight operations of the CB table's first quarter, in opcode order:
+// RLC, RRC, RL, RR, SLA, SRA, SWAP, SRL.
+pub func:rotate = Byte(uint8:which, uint8:x, bool:carry) pure never fails
+    requires which < 8u8 {
+    bool:top = (x & 80hexu8) != 0u8;
+    bool:bottom = (x & 01hexu8) != 0u8;
+    uint8:left = x << 1u8;
+    uint8:right = x >> 1u8;
+    pick (which) {
+        (0u8) { pass raw shifted(is (top)    : left | 01hexu8  : left, top); },
+        (1u8) { pass raw shifted(is (bottom) : right | 80hexu8 : right, bottom); },
+        (2u8) { pass raw shifted(is (carry)  : left | 01hexu8  : left, top); },
+        (3u8) { pass raw shifted(is (carry)  : right | 80hexu8 : right, bottom); },
+        (4u8) { pass raw shifted(left, top); },
+        (5u8) { pass raw shifted(is (top)    : right | 80hexu8 : right, bottom); },
+        (6u8) { pass raw shifted((x << 4u8) | (x >> 4u8), false); },
+        (*)   { pass raw shifted(right, bottom); }
+    }
+};
+
+// --- 16-bit arithmetic ------------------------------------------------------------------
+
+// ADD HL, rr leaves the zero flag as it was.
+pub func:add16 = Word(uint16:x, uint16:y, Flags:f) pure never fails {
+    uint32:sum = (x => uint32) + (y => uint32);
+    uint32:low = ((x & 0FFFhexu16) => uint32) + ((y & 0FFFhexu16) => uint32);
+    pass Word{ value: x +% y, flags: Flags{
+        z: f.z, n: false, h: low > 0FFFhexu32, c: sum > 0FFFFhexu32 } };
+};
+
+// Add a signed byte to a word: ADD SP, e and LD HL, SP+e. The flags are those
+// of the 8-bit addition of the two low bytes, whatever the sign, and Z is off.
+pub func:add_signed = Word(uint16:x, uint8:e) pure never fails {
+    Flags:f = (raw add8(x =>! uint8, e, false)).flags;
+    pass Word{ value: x +% raw sign_extend(e), flags: Flags{ z: false, n: false, h: f.h, c: f.c } };
+};
+
+// A signed byte as a word to add modulo 65,536: FE is FFFE, two less.
+pub func:sign_extend = uint16(uint8:e) pure never fails {
+    uint16:w = e => uint16;
+    pass is (e >= 80hexu8) : w | 0FF00hexu16 : w;
+};
+
+// --- words and bytes ----------------------------------------------------------------------
+
+pub func:word = uint16(uint8:high, uint8:low) pure never fails {
+    pass ((high => uint16) << 8u16) | (low => uint16);
+};
+
+pub func:high = uint8(uint16:w) pure never fails { pass (w >> 8u16) =>! uint8; };
+pub func:low = uint8(uint16:w) pure never fails { pass w =>! uint8; };

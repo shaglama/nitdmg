@@ -1,0 +1,223 @@
+// Runs SingleStepTests/sm83 against the CPU.
+//
+//   sst DIRECTORY               every opcode
+//   sst DIRECTORY 27 "cb 46"    the ones named
+//
+// Each case sets the registers and RAM, runs one instruction, and compares
+// every register, every flag, IME, EI's delay, every RAM cell the case lists,
+// and the address, data and direction of the bus in every M-cycle. It exits
+// with 0 only when every case of every file passed, and each file must hold
+// exactly 1,000 cases.
+
+mod:sst;
+
+use "../../.nitpick/lib/nio.npk".*;
+use "../../src/alu.npk".{flags_byte, flags_from};
+use "../../src/cpu.npk".*;
+use "./flat_bus.npk".*;
+use "./vectors.npk".*;
+
+error:CannotPrint;
+error:CannotRead;
+
+fixed int64:CASES_IN_A_FILE = 1000i64;
+
+// --- one case --------------------------------------------------------------------------
+
+func:set_up = Cpu(FlatBus->:bus, Case->:k) never fails {
+    for (int64:i in 0i64...k.initial.cells) {
+        bus.ram[k.initial.ram[i].addr => int64] = k.initial.ram[i].data;
+    }
+    drop flat_restart(bus);
+    Cpu:c = raw cpu_after_boot(0u8);
+    c.a = k.initial.a;  c.f = raw flags_from(k.initial.f);
+    c.b = k.initial.b;  c.c = k.initial.c;
+    c.d = k.initial.d;  c.e = k.initial.e;
+    c.h = k.initial.h;  c.l = k.initial.l;
+    c.sp = k.initial.sp;
+    c.pc = k.initial.pc;
+    c.ime = k.initial.ime;
+    c.ei_delay = k.initial.ei;
+    pass c;
+};
+
+// What the first difference is, or "" when there is none.
+func:difference = string(Cpu->:c, FlatBus->:bus, Case->:k) never fails {
+    uint8:f = raw flags_byte(c.f);
+    if (c.a != k.final.a) { pass `A is &{c.a}, expected &{k.final.a}`; }
+    if (f != k.final.f)   { pass `F is &{f}, expected &{k.final.f}`; }
+    if (c.b != k.final.b) { pass `B is &{c.b}, expected &{k.final.b}`; }
+    if (c.c != k.final.c) { pass `C is &{c.c}, expected &{k.final.c}`; }
+    if (c.d != k.final.d) { pass `D is &{c.d}, expected &{k.final.d}`; }
+    if (c.e != k.final.e) { pass `E is &{c.e}, expected &{k.final.e}`; }
+    if (c.h != k.final.h) { pass `H is &{c.h}, expected &{k.final.h}`; }
+    if (c.l != k.final.l) { pass `L is &{c.l}, expected &{k.final.l}`; }
+    if (c.sp != k.final.sp) { pass `SP is &{c.sp}, expected &{k.final.sp}`; }
+    if (c.pc != k.final.pc) { pass `PC is &{c.pc}, expected &{k.final.pc}`; }
+    if (c.ime != k.final.ime) { pass `IME is &{c.ime}, expected &{k.final.ime}`; }
+    if (c.ei_delay != k.final.ei) { pass `EI's delay is &{c.ei_delay}, expected &{k.final.ei}`; }
+    if (c.mode == Mode.Locked) { pass "the CPU locked up"; }
+    if (bus.cycles != k.cycles) { pass `it took &{bus.cycles} M-cycles, expected &{k.cycles}`; }
+    for (int64:i in 0i64...k.cycles) {
+        Cycle:got = bus.log[i];
+        Cycle:want = k.bus[i];
+        if (got.pins != want.pins) { pass `M-cycle &{i + 1i64} is not the kind of access expected`; }
+        if (got.addr != want.addr) { pass `M-cycle &{i + 1i64} is at &{got.addr}, expected &{want.addr}`; }
+        if (got.data != want.data) { pass `M-cycle &{i + 1i64} carries &{got.data}, expected &{want.data}`; }
+    }
+    for (int64:i in 0i64...k.final.cells) {
+        uint8:got = bus.ram[k.final.ram[i].addr => int64];
+        if (got != k.final.ram[i].data) {
+            pass `RAM at &{k.final.ram[i].addr} is &{got}, expected &{k.final.ram[i].data}`;
+        }
+    }
+    pass "";
+};
+
+// Put back every cell the case could have touched, so none leaks into the next.
+func:clean_up = NIL(FlatBus->:bus, Case->:k) never fails {
+    for (int64:i in 0i64...k.initial.cells) { bus.ram[k.initial.ram[i].addr => int64] = 0u8; }
+    for (int64:i in 0i64...k.final.cells) { bus.ram[k.final.ram[i].addr => int64] = 0u8; }
+    for (int64:i in 0i64...LOG_SIZE) {
+        if (i < bus.cycles && bus.log[i].pins == Pins.Write) { bus.ram[bus.log[i].addr => int64] = 0u8; }
+    }
+    pass NIL;
+};
+
+func:run_case = string(FlatBus->:bus, Case->:k) never fails {
+    Cpu:c = raw set_up(bus, k);
+    drop cpu_step(@c, bus);
+    // HALT and STOP go to sleep, and the case watches the first cycles of it.
+    while (c.mode != Mode.Running && bus.cycles < k.cycles) decreases k.cycles - bus.cycles {
+        drop cpu_step(@c, bus);
+    }
+    string:wrong = raw difference(@c, bus, k);
+    drop clean_up(bus, k);
+    pass wrong;
+};
+
+// --- files -----------------------------------------------------------------------------
+
+struct:Totals = { int64:files; int64:clean; int64:cases; int64:failed; int64:cycles; };
+
+func:run_file = NIL(FlatBus->:bus, Totals->:t, NioW->:out, string:directory, string:opcode) {
+    cstring:path = relay to_cstring(`&{directory}/&{opcode}.json`);
+    Result<string>:text = read_file(path);
+    if (text.is_error) {
+        relay nio_line(out, `cannot read &{directory}/&{opcode}.json`);
+        fail CannotRead;
+    }
+    Vectors:r = raw vectors_in(move(text.value));
+    int64:cases = 0i64;
+    int64:failed = 0i64;
+    bool:going = true;
+    while (going && cases <= CASES_IN_A_FILE) decreases CASES_IN_A_FILE - cases {
+        Result<Case?>:next = next_case(@r, cases == 0i64);
+        if (next.is_error) {
+            relay nio_line(out, `&{opcode}: not a file this reader knows, at byte &{r.at}`);
+            fail next.err;
+        }
+        Case?:k = next.value;
+        if (k == NIL) { going = false; }
+        else {
+            Case:it = k ??! CannotRead;
+            cases = cases + 1i64;
+            string:wrong = raw run_case(bus, @it);
+            t.cycles = t.cycles + it.cycles;
+            if (wrong.len != 0i64) {
+                failed = failed + 1i64;
+                if (failed == 1i64) {
+                    string:name = relay string_slice(r.text, it.name_from, it.name_to);
+                    relay nio_line(out, `&{opcode}: case "&{name}": &{wrong}`);
+                }
+            }
+        }
+    }
+    if (cases != CASES_IN_A_FILE) {
+        relay nio_line(out, `&{opcode}: &{cases} cases or more, expected &{CASES_IN_A_FILE}`);
+        fail BadVectors;
+    }
+    if (failed != 0i64) { relay nio_line(out, `&{opcode}: &{failed} of &{cases} cases failed`); }
+    t.files = t.files + 1i64;
+    if (failed == 0i64) { t.clean = t.clean + 1i64; }
+    t.cases = t.cases + cases;
+    t.failed = t.failed + failed;
+    pass NIL;
+};
+
+func:hex_digit = string(int64:n) {
+    pass relay string_slice("0123456789abcdef", n, n + 1i64);
+};
+
+func:hex_byte = string(int64:n) {
+    pass (relay hex_digit(n / 16i64)) + (relay hex_digit(n % 16i64));
+};
+
+// The eleven opcodes the SM83 doesn't have, and the prefix, which is in the CB
+// files instead.
+func:has_no_file = bool(int64:op) pure never fails {
+    pick (op) {
+        (0D3hex, 0DBhex, 0DDhex, 0E3hex, 0E4hex, 0EBhex, 0EChex, 0EDhex, 0F4hex, 0FChex, 0FDhex) { pass true; },
+        (0CBhex) { pass true; },
+        (*)      { pass false; }
+    }
+};
+
+func:run_all = NIL(FlatBus->:bus, Totals->:t, NioW->:out, string:directory) {
+    for (int64:op in 0i64..255i64) {
+        if (!(raw has_no_file(op))) { relay run_file(bus, t, out, directory, relay hex_byte(op)); }
+    }
+    for (int64:op in 0i64..255i64) {
+        relay run_file(bus, t, out, directory, "cb " + (relay hex_byte(op)));
+    }
+    pass NIL;
+};
+
+func:text_of = string(cstring:c) never fails {
+    pass string_concat(string_from_bytes(c.ptr, c.len), "");
+};
+
+func:main = int32(cstring[]:argv) {
+    NioW:out = raw nio_stdout();
+    if (argv.len < 2i64) {
+        nio_line(@out, "usage: sst DIRECTORY [OPCODE...]") ?! CannotPrint;
+        exit 2i32;
+    }
+    string:directory = raw text_of(argv[1i64]);
+    FlatBus:bus = raw flat_bus();
+    Totals:t = Totals{ files: 0i64, clean: 0i64, cases: 0i64, failed: 0i64, cycles: 0i64 };
+    if (argv.len == 2i64) { run_all(@bus, @t, @out, directory) ?! CannotRead; }
+    else {
+        for (int64:i in 2i64...argv.len) {
+            run_file(@bus, @t, @out, directory, raw text_of(argv[i])) ?! CannotRead;
+        }
+    }
+    nio_line(@out, `&{t.clean} of &{t.files} opcodes passed, &{t.cases - t.failed} of &{t.cases} cases, &{t.cycles} M-cycles compared`) ?! CannotPrint;
+    nio_end(@out) ?! CannotPrint;
+    if (t.failed != 0i64) { exit 1i32; }
+    exit 0i32;
+};
+
+func:failsafe = int32(Error:e) {
+    pick (e) {
+        (CannotPrint)        { exit 10i32; },
+        (CannotRead)         { exit 11i32; },
+        (vectors.BadVectors) { exit 12i32; },
+        (IntOverflow)        { exit 20i32; },
+        (OutOfBounds)        { exit 21i32; },
+        (ShiftRange)         { exit 22i32; },
+        (DivByZero)          { exit 23i32; },
+        (DivOverflow)        { exit 24i32; },
+        (RequiresViolated)   { exit 25i32; },
+        (EnsuresViolated)    { exit 26i32; },
+        (DecreasesViolated)  { exit 27i32; },
+        (HeapOom)            { exit 28i32; },
+        (HeapBadRequest)     { exit 29i32; },
+        (WildLeak)           { exit 30i32; },
+        (Unreachable)        { exit 31i32; },
+        (StackExhausted)     { exit 32i32; },
+        (MachineFault)       { exit 33i32; },
+        (*)                  { exit 99i32; }
+    }
+    exit 99i32;
+};

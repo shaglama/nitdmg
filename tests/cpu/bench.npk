@@ -1,0 +1,106 @@
+// How fast the CPU runs, on flat RAM with nothing else attached.
+//
+// The program is a loop over a mix a game would have: a copy through HL and DE,
+// arithmetic on memory, a 16-bit counter, CB-table bit work, a call that saves
+// and restores registers, and a taken branch most of the time.
+
+mod:bench;
+
+use "../../.nitpick/lib/nio.npk".*;
+use "../../src/bus.npk".{Bus};
+use "../../src/cpu.npk".*;
+
+error:CannotPrint;
+error:WrongAnswer;
+
+// The least a bus can do: hold RAM and count.
+struct:CountingBus = { buffer:ram; int64:cycles; };
+
+impl:CountingBus:Bus = {
+    func:read = uint8(CountingBus->:self, uint16:addr) never fails {
+        self.cycles = self.cycles + 1i64;
+        pass self.ram[addr => int64];
+    };
+    func:write = NIL(CountingBus->:self, uint16:addr, uint8:value) never fails {
+        self.cycles = self.cycles + 1i64;
+        self.ram[addr => int64] = value;
+        pass NIL;
+    };
+    func:idle = NIL(CountingBus->:self) never fails {
+        self.cycles = self.cycles + 1i64;
+        pass NIL;
+    };
+    func:pending = uint8(CountingBus->:self) never fails { pass 0u8; };
+    func:acknowledge = NIL(CountingBus->:self, uint8:_~line) never fails { pass NIL; };
+    func:button_low = bool(CountingBus->:self) never fails { pass false; };
+    func:stopping = NIL(CountingBus->:self) never fails { pass NIL; };
+};
+
+fixed uint8[33]:PROGRAM = [
+    01hex, 00hex, 01hex,    // 0100       LD BC, 0100
+    21hex, 00hex, 0C0hex,   // 0103 outer LD HL, C000
+    11hex, 00hex, 0D0hex,   // 0106       LD DE, D000
+    2Ahex,                  // 0109 inner LD A, (HL+)
+    86hex,                  // 010A       ADD A, (HL)
+    12hex,                  // 010B       LD (DE), A
+    1Chex,                  // 010C       INC E
+    34hex,                  // 010D       INC (HL)
+    0CBhex, 11hex,          // 010E       RL C
+    0CDhex, 1Bhex, 01hex,   // 0110       CALL 011B
+    7Dhex,                  // 0113       LD A, L
+    0FEhex, 80hex,          // 0114       CP 80
+    20hex, 0F1hex,          // 0116       JR NZ, inner
+    0C3hex, 03hex, 01hex,   // 0118       JP outer
+    0F5hex,                 // 011B       PUSH AF
+    0A9hex,                 // 011C       XOR C
+    47hex,                  // 011D       LD B, A
+    0F1hex,                 // 011E       POP AF
+    0C9hex,                 // 011F       RET
+    00hex
+];
+
+fixed int64:STEPS = 50000000i64;
+
+func:main = int32(cstring[]:_~argv) {
+    NioW:out = raw nio_stdout();
+    CountingBus:bus = CountingBus{ ram: buffer_new(65536i64), cycles: 0i64 };
+    for (int64:i in 0i64...PROGRAM.len) { bus.ram[0100hexi64 + i] = PROGRAM[i]; }
+    Cpu:c = raw cpu_after_boot(0u8);
+
+    int64:from = mono_now();
+    for (int64:i in 0i64...STEPS) { drop cpu_step(@c, @bus); }
+    int64:took = mono_now() - from;
+
+    // It must still be inside the program, or the time means nothing.
+    if (c.mode != Mode.Running || c.pc < 0100hexu16 || c.pc > 0120hexu16) { !!! WrongAnswer; }
+
+    // A DMG runs 1,048,576 M-cycles a second.
+    int64:per_second = bus.cycles / (took / 1000000i64) * 1000i64;
+    nio_line(@out, `&{STEPS} instructions, &{bus.cycles} M-cycles in &{took / 1000000i64} ms`) ?! CannotPrint;
+    nio_line(@out, `&{per_second / 1000000i64} million M-cycles a second, &{per_second / 1048576i64} times a Game Boy`) ?! CannotPrint;
+    nio_end(@out) ?! CannotPrint;
+    exit 0i32;
+};
+
+func:failsafe = int32(Error:e) {
+    pick (e) {
+        (CannotPrint)        { exit 10i32; },
+        (WrongAnswer)        { exit 11i32; },
+        (IntOverflow)        { exit 20i32; },
+        (OutOfBounds)        { exit 21i32; },
+        (ShiftRange)         { exit 22i32; },
+        (DivByZero)          { exit 23i32; },
+        (DivOverflow)        { exit 24i32; },
+        (RequiresViolated)   { exit 25i32; },
+        (EnsuresViolated)    { exit 26i32; },
+        (DecreasesViolated)  { exit 27i32; },
+        (HeapOom)            { exit 28i32; },
+        (HeapBadRequest)     { exit 29i32; },
+        (WildLeak)           { exit 30i32; },
+        (Unreachable)        { exit 31i32; },
+        (StackExhausted)     { exit 32i32; },
+        (MachineFault)       { exit 33i32; },
+        (*)                  { exit 99i32; }
+    }
+    exit 99i32;
+};

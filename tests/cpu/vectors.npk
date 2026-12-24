@@ -1,0 +1,256 @@
+// Reads the SingleStepTests/sm83 files: JSON, in the one shape they use.
+//
+// THE READER IS STRICT, because a test reader that skips what it doesn't know
+// turns a failure into a pass. An unknown key, a missing one, one given twice,
+// a number too large for its place, or more cells or cycles than a case has
+// room for stops the run with `BadVectors` and the byte where it happened.
+
+mod:vectors;
+
+use "./flat_bus.npk".{Cycle, Pins};
+
+error:BadVectors;
+
+pub struct:Cell = { uint16:addr; uint8:data; };
+
+pub struct:State = {
+    uint8:a; uint8:f; uint8:b; uint8:c; uint8:d; uint8:e; uint8:h; uint8:l;
+    uint16:sp;
+    uint16:pc;
+    bool:ime;
+    bool:ei;            // EI was this instruction; absent means no
+    int64:cells;
+    Cell[8]:ram;
+};
+
+pub struct:Case = {
+    int64:name_from;    // the case's name, as a range of the file's text
+    int64:name_to;
+    State:initial;
+    State:final;
+    int64:cycles;
+    Cycle[8]:bus;
+};
+
+pub struct:Vectors = {
+    string:text;
+    int64:at;
+};
+
+pub func:vectors_in = Vectors(move string:text) never fails {
+    pass Vectors{ text: move(text), at: 0i64 };
+};
+
+// --- tokens ---------------------------------------------------------------------------
+
+func:is_space = bool(uint8:b) pure never fails {
+    pass b == 32u8 || (b >= 9u8 && b <= 13u8);
+};
+
+// The next byte that isn't white space, left unread. 0 at the end of the text.
+func:peek = uint8(Vectors->:r) never fails {
+    int64:n = r.text.len;
+    int64:i = r.at;
+    while (i < n && raw is_space(r.text.ptr[i])) decreases n - i { i = i + 1i64; }
+    r.at = i;
+    if (i >= n) { pass 0u8; }
+    pass r.text.ptr[i];
+};
+
+func:expect = NIL(Vectors->:r, char8:want) {
+    if (raw peek(r) != (want => uint8)) { fail BadVectors; }
+    r.at = r.at + 1i64;
+    pass NIL;
+};
+
+// After a member or an element: true if a comma follows, false if `close` does.
+func:more = bool(Vectors->:r, char8:close) {
+    uint8:b = raw peek(r);
+    if (b != (',' => uint8) && b != (close => uint8)) { fail BadVectors; }
+    r.at = r.at + 1i64;
+    pass b == (',' => uint8);
+};
+
+// A range of the text: what stands between two quotes. The set has no escapes,
+// so one is refused.
+struct:Span = { int64:from; int64:to; };
+
+func:quoted = Span(Vectors->:r) {
+    relay expect(r, '"');
+    int64:from = r.at;
+    int64:n = r.text.len;
+    int64:i = from;
+    while (i < n) decreases n - i {
+        uint8:b = r.text.ptr[i];
+        if (b == ('"' => uint8)) {
+            r.at = i + 1i64;
+            pass Span{ from: from, to: i };
+        }
+        if (b == ('\\' => uint8) || b < 32u8) { fail BadVectors; }
+        i = i + 1i64;
+    }
+    fail BadVectors;
+};
+
+func:says = bool(Vectors->:r, Span:s, string:word) never fails {
+    if (s.to - s.from != word.len) { pass false; }
+    for (int64:i in 0i64...word.len) {
+        if (r.text.ptr[s.from + i] != word.ptr[i]) { pass false; }
+    }
+    pass true;
+};
+
+// A key and its colon.
+func:key = Span(Vectors->:r) {
+    Span:s = relay quoted(r);
+    relay expect(r, ':');
+    pass s;
+};
+
+// A decimal number from 0 to `most`.
+func:number = uint32(Vectors->:r, uint32:most) {
+    uint8:b = raw peek(r);
+    if (b < 48u8 || b > 57u8) { fail BadVectors; }
+    uint32:v = 0u32;
+    int64:n = r.text.len;
+    while (r.at < n) decreases n - r.at {
+        b = r.text.ptr[r.at];
+        if (b < 48u8 || b > 57u8) { break; }
+        v = v * 10u32 + ((b - 48u8) => uint32);
+        if (v > most) { fail BadVectors; }
+        r.at = r.at + 1i64;
+    }
+    pass v;
+};
+
+func:byte = uint8(Vectors->:r) { pass (relay number(r, 0FFhexu32)) =>! uint8; };
+func:address = uint16(Vectors->:r) { pass (relay number(r, 0FFFFhexu32)) =>! uint16; };
+func:bit = bool(Vectors->:r) { pass (relay number(r, 1u32)) == 1u32; };
+
+// --- a case ---------------------------------------------------------------------------
+
+// [[address, value], ...]
+func:cells = NIL(Vectors->:r, State->:s) {
+    relay expect(r, '[');
+    if (raw peek(r) == (']' => uint8)) { relay expect(r, ']'); pass NIL; }
+    bool:going = true;
+    int64:n = 0i64;
+    while (going && n < 8i64) decreases 8i64 - n {
+        relay expect(r, '[');
+        s.ram[n].addr = relay address(r);
+        relay expect(r, ',');
+        s.ram[n].data = relay byte(r);
+        relay expect(r, ']');
+        n = n + 1i64;
+        going = relay more(r, ']');
+    }
+    if (going) { fail BadVectors; }
+    s.cells = n;
+    pass NIL;
+};
+
+// The keys a state has, each a bit of `seen`. `ie` is in some files and says
+// nothing about the CPU, so it is read and dropped.
+func:state = NIL(Vectors->:r, State->:s) {
+    uint32:seen = 0u32;
+    relay expect(r, '{');
+    bool:going = true;
+    int64:left = 16i64;     // more keys than a state has
+    while (going && left > 0i64) decreases left {
+        left = left - 1i64;
+        Span:k = relay key(r);
+        uint32:is_key = 0u32;
+        if      (raw says(r, k, "a"))   { is_key = 1u32;    s.a = relay byte(r); }
+        else if (raw says(r, k, "f"))   { is_key = 2u32;    s.f = relay byte(r); }
+        else if (raw says(r, k, "b"))   { is_key = 4u32;    s.b = relay byte(r); }
+        else if (raw says(r, k, "c"))   { is_key = 8u32;    s.c = relay byte(r); }
+        else if (raw says(r, k, "d"))   { is_key = 16u32;   s.d = relay byte(r); }
+        else if (raw says(r, k, "e"))   { is_key = 32u32;   s.e = relay byte(r); }
+        else if (raw says(r, k, "h"))   { is_key = 64u32;   s.h = relay byte(r); }
+        else if (raw says(r, k, "l"))   { is_key = 128u32;  s.l = relay byte(r); }
+        else if (raw says(r, k, "sp"))  { is_key = 256u32;  s.sp = relay address(r); }
+        else if (raw says(r, k, "pc"))  { is_key = 512u32;  s.pc = relay address(r); }
+        else if (raw says(r, k, "ime")) { is_key = 1024u32; s.ime = relay bit(r); }
+        else if (raw says(r, k, "ram")) { is_key = 2048u32; relay cells(r, s); }
+        else if (raw says(r, k, "ei"))  { is_key = 4096u32; s.ei = relay bit(r); }
+        else if (raw says(r, k, "ie"))  { is_key = 8192u32; discard(relay bit(r)); }
+        else { fail BadVectors; }
+        if ((seen & is_key) != 0u32) { fail BadVectors; }
+        seen = seen | is_key;
+        going = relay more(r, '}');
+    }
+    // All of a to ram; `ei` and `ie` may be missing.
+    if (going || (seen & 4095u32) != 4095u32) { fail BadVectors; }
+    pass NIL;
+};
+
+// [[address, data, "r-m" or "-wm" or "---"], ...]
+func:bus = NIL(Vectors->:r, Case->:k) {
+    relay expect(r, '[');
+    bool:going = true;
+    int64:n = 0i64;
+    while (going && n < 8i64) decreases 8i64 - n {
+        relay expect(r, '[');
+        k.bus[n].addr = relay address(r);
+        relay expect(r, ',');
+        k.bus[n].data = relay byte(r);
+        relay expect(r, ',');
+        Span:pins = relay quoted(r);
+        if      (raw says(r, pins, "r-m")) { k.bus[n].pins = Pins.Read; }
+        else if (raw says(r, pins, "-wm")) { k.bus[n].pins = Pins.Write; }
+        else if (raw says(r, pins, "---")) { k.bus[n].pins = Pins.Idle; }
+        else { fail BadVectors; }
+        relay expect(r, ']');
+        n = n + 1i64;
+        going = relay more(r, ']');
+    }
+    if (going) { fail BadVectors; }
+    k.cycles = n;
+    pass NIL;
+};
+
+func:no_state = State() never fails {
+    pass State{
+        a: 0u8, f: 0u8, b: 0u8, c: 0u8, d: 0u8, e: 0u8, h: 0u8, l: 0u8,
+        sp: 0u16, pc: 0u16, ime: false, ei: false, cells: 0i64, ram: []
+    };
+};
+
+func:one_case = Case(Vectors->:r) {
+    Case:k = Case{
+        name_from: 0i64, name_to: 0i64,
+        initial: raw no_state(), final: raw no_state(), cycles: 0i64, bus: []
+    };
+    uint32:seen = 0u32;
+    relay expect(r, '{');
+    bool:going = true;
+    int64:left = 4i64;      // the keys a case has
+    while (going && left > 0i64) decreases left {
+        left = left - 1i64;
+        Span:name = relay key(r);
+        if (raw says(r, name, "name")) {
+            Span:text = relay quoted(r);
+            k.name_from = text.from;
+            k.name_to = text.to;
+            seen = seen | 1u32;
+        }
+        else if (raw says(r, name, "initial")) { relay state(r, @k.initial); seen = seen | 2u32; }
+        else if (raw says(r, name, "final"))   { relay state(r, @k.final);   seen = seen | 4u32; }
+        else if (raw says(r, name, "cycles"))  { relay bus(r, @k);           seen = seen | 8u32; }
+        else { fail BadVectors; }
+        going = relay more(r, '}');
+    }
+    if (going || seen != 15u32) { fail BadVectors; }
+    pass k;
+};
+
+// The next case of the file, or NIL after the last. `first` is true for the
+// first call on a file.
+pub func:next_case = Case?(Vectors->:r, bool:first) {
+    if (first) { relay expect(r, '['); }
+    else if (!(relay more(r, ']'))) {
+        if (raw peek(r) != 0u8 || r.at != r.text.len) { fail BadVectors; }
+        pass NIL;
+    }
+    pass relay one_case(r);
+};
