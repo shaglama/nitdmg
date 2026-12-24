@@ -2,7 +2,7 @@
 
 nitdmg is also a test of the language it's written in. This is the list of faults and rough spots met on the way, each with a small program in [findings/](findings/) that shows it alone. The compiler is the pinned one: commit `f3143f65`, with LLVM 20.1.8.
 
-No wrong code and no silent failure has turned up. The programs of 1 to 4 are refused or fail to build, and 5 is a proof that could be had and isn't.
+No wrong code and no silent failure has turned up. The programs of 1 to 4 are refused or fail to build, and 5 and 6 are proofs that could be had and aren't.
 
 ## 1. A 64 KiB array inside a struct doesn't build
 
@@ -32,6 +32,12 @@ Compiling `tests/cpu/sst.npk` from this repository's root reports errors at `sst
 
 *Here:* the bank numbers of a cartridge are worked out in a `pick` over the kind of controller. Giving those locals a `limit` brings the proof back, because the rule is checked where an arm sets one and known wherever it's read after.
 
+## 6. Comparing an enum in an `&&` hides the rest of the condition from the prover
+
+[enum_and_proof.npk](findings/enum_and_proof.npk). Inside `if (left && n >= 4i64)` Z3 knows that `n` is 4 or more. Inside `if (side == Side.Left && n >= 4i64)`, where the first half compares an enum, it doesn't, and `n - 2i64` can't be shown to be positive, or even not to overflow. Asking the two questions in two `if`s, one inside the other, brings it back. Like 5, it errs on the safe side: the check stays in the program and only the proof is lost.
+
+*Here:* `ppu_strain` puts the comparison in a `bool` first, and the condition reads as well as before.
+
 ## What fitted well
 
 - The wrapping operators beside the checked ones. `+%` is what the registers do and `+` is what the carry sums need, and the source shows which is which.
@@ -41,3 +47,6 @@ Compiling `tests/cpu/sst.npk` from this repository's root reports errors at `sst
 - `limit` on a field. A cartridge keeps three offsets into its ROM and RAM. The rule on them is checked when a bank is switched and known on each read, so the addition in every ROM read is proved not to overflow.
 - `pick` over an enum with no `(*)`. Leaving a cartridge controller out of any of the places that must know it is a compile error.
 - Optionals for "the byte that went out, if one did", and for a command line that makes no sense.
+- A `limit` on the PPU's dot, line and lists of ten. Z3 then shows that every step from one dot to the next stays in the frame, and that no index into OAM or a line's ten objects can be wrong.
+- `is (a) : b : c` and `pick` as values, for a pixel that comes from one of four places. The drawing reads close to the way the Pan Docs tell it.
+- `write_file` and wrapping arithmetic were all a PNG writer needed.

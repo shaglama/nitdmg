@@ -1,0 +1,54 @@
+// A comparison of an enum in an `&&` hides the rest of the condition from the
+// prover. In `flag` and in `variant` the call is made only when n is 4 or more, and
+// `needs` asks for n - 2 to be 0 or more. The first is proved and the second isn't.
+// `nested`, which asks the same two questions in two `if`s, is proved again.
+//
+//   npkc enum_and_proof.npk -o x.ll --obligations DIRECTORY
+//
+// and then z3 on the DIRECTORY's .smt2 file for each, which its first line names:
+// `flag` and `nested` say unsat, proved, and `variant` says sat.
+
+mod:enum_and_proof;
+
+enum:Side = { Left; Right; };
+
+func:needs = int64(int64:n) pure never fails
+    requires n >= 0i64 { pass n; };
+
+func:flag = int64(bool:left, int64:n) never fails {
+    if (left && n >= 4i64 && n < 100i64) { pass raw needs(n - 2i64); }
+    pass 0i64;
+};
+
+func:variant = int64(Side:side, int64:n) never fails {
+    if (side == Side.Left && n >= 4i64 && n < 100i64) { pass raw needs(n - 2i64); }
+    pass 0i64;
+};
+
+func:nested = int64(Side:side, int64:n) never fails {
+    if (side == Side.Left) {
+        if (n >= 4i64 && n < 100i64) { pass raw needs(n - 2i64); }
+    }
+    pass 0i64;
+};
+
+func:main = int32(cstring[]:argv) {
+    Side:side = is (argv.len == 1i64) : Side.Left : Side.Right;
+    int64:n = argv.len + 5i64;
+    exit ((raw flag(argv.len == 1i64, n)) + (raw variant(side, n)) + (raw nested(side, n))) =>! int32;
+};
+
+func:failsafe = int32(Error:e) {
+    pick (e) {
+        (IntOverflow)      { exit 20i32; },
+        (RequiresViolated) { exit 25i32; },
+        (HeapOom)          { exit 28i32; },
+        (HeapBadRequest)   { exit 29i32; },
+        (WildLeak)         { exit 30i32; },
+        (Unreachable)      { exit 31i32; },
+        (StackExhausted)   { exit 32i32; },
+        (MachineFault)     { exit 33i32; },
+        (*)                { exit 99i32; }
+    }
+    exit 99i32;
+};
