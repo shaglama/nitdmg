@@ -79,7 +79,7 @@ src/machine.npk :: requested: INT_VBLANK, ==> requested: 0u8,
 src/machine.npk :: m.late = m.late | INT_SERIAL; ==> 
 src/machine.npk :: m.late = INT_TIMER; ==> m.late = INT_STAT;
 src/machine.npk ::         self.stopped = true; ==>         
-src/machine.npk ::         drop div_reset(@self.timer); ==>         
+src/machine.npk ::         drop clear_div(self); ==>         
 src/machine.npk :: { if (raw joyp_write(@m.joypad, v)) { drop request(m, INT_JOYPAD); } } ==> { discard(raw joyp_write(@m.joypad, v)); }
 src/machine.npk :: self.requested & ~(1u8 << (line & 7u8)); ==> 0u8;
 src/machine.npk :: pass self.requested & self.enabled & 1Fhexu8; ==> pass self.requested & self.enabled & 0Fhexu8;
@@ -204,6 +204,6 @@ run/keyboard.npk :: { k.along = b; } ==> { }
 run/keyboard.npk ::     k.down = []; ==>     
 run/keyboard.npk ::     k.down[key => int64] = false; ==>     
 run/pace.npk :: STEP_TIME = 1953125i64 ==> STEP_TIME = 1953124i64
-run/pace.npk :: + (passed % STEP) * STEP_TIME / STEP ==> 
+run/pace.npk :: + (passed % STEP) * step / STEP ==> 
 run/pace.npk ::     p.cycles = at; ==>     
 run/pace.npk :: raw pace_due(p, cycles) > TOO_LATE ==> raw pace_due(p, cycles) >= TOO_LATE

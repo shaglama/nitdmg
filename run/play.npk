@@ -1,17 +1,19 @@
 // Plays a ROM in a window:
 //
-//   play ROM [--scale N] [--seconds N] [--speed]
+//   play ROM [--scale N] [--silent] [--seconds N] [--speed]
 //
 // The arrows are the cross, X is A, Z is B, Enter is START and Backspace is SELECT, or the
 // right Shift. P pauses, F12 saves a picture beside the ROM, and Escape ends the game, as
 // closing the window does.
 //
 // `--scale` makes the picture N times a Game Boy's, where otherwise it's as large as fits.
+// `--silent` plays no sound, and so does a computer with no PulseAudio or PipeWire.
 // `--seconds` ends the game after so many of the Game Boy's seconds, and `--speed` says at
 // the end how long they took.
 //
-// THE LOOP: run the machine to its next VBlank, show the frame, look after the save, and
-// wait until a Game Boy would be there too, taking in keys all the while.
+// THE LOOP: run the machine to its next VBlank, send off the sound it made, show the frame,
+// look after the save, and wait until a Game Boy would be there too, taking in keys all the
+// while.
 //
 // It exits with 0 when the user ended it, 1 when the display went away or the save couldn't
 // be written, and 2 when it can't start.
@@ -31,6 +33,7 @@ use "./linux.npk".*;
 use "./pace.npk".*;
 use "./png.npk".*;
 use "./savefile.npk".*;
+use "./sound.npk".*;
 use "./window.npk".*;
 use "./x11.npk".*;
 
@@ -42,16 +45,19 @@ fixed int64:CYCLES_A_SECOND = 1048576i64;
 // go without looking at the keys.
 fixed int64:LONGEST = 20000i64;
 
-struct:Options = { string:rom; int64:scale; int64:seconds; bool:speed; };
+fixed int64:TIME_TO_ANSWER = 120i64;            // frames until we say that there's no sound
+
+struct:Options = { string:rom; int64:scale; bool:silent; int64:seconds; bool:speed; };
 
 func:options_in = Options?(cstring[]:argv) {
-    Options:o = Options{ rom: "", scale: 0i64, seconds: 0i64, speed: false };
+    Options:o = Options{ rom: "", scale: 0i64, silent: false, seconds: 0i64, speed: false };
     int64:n = argv.len;
     int64:i = 1i64;
     while (i < n) decreases n - i {
         string:word = raw text_of(argv[i]);
         i = i + 1i64;
         if (string_equals(word, "--speed")) { o.speed = true; continue; }
+        if (string_equals(word, "--silent")) { o.silent = true; continue; }
         if (!(raw nstr_starts_with(word, "--"))) {
             if (o.rom.len != 0i64) { pass NIL; }
             o.rom = move(word);
@@ -76,6 +82,8 @@ struct:Game = {
     Keyboard:keyboard;
     SaveFile:save;
     bool:told;                  // that the save can't be written
+    Sound:sound;
+    bool:silent;                // the user wants none
     int64:frames;               // whole ones
     int64:lost;                 // times it was so late that it went on from there
 };
@@ -137,10 +145,18 @@ func:play = NIL(Game->:g, Window->:w, int64:cycles, NioW->:out) {
         if (whole) { g.frames = g.frames +% 1i64; }
         drop save_look(@g.save, m);
         relay tell_of_save(g, out);
+        if (!g.silent) {
+            if (raw sound_frame(@g.sound, @m.apu, m.cycles)) { pace = raw pace_from(m.cycles, mono_now()); }
+            drop pace_trim(@pace, g.sound.trim);
+            if (g.frames == TIME_TO_ANSWER && !g.sound.heard) {
+                relay nio_line(out, "nitdmg: no PulseAudio or PipeWire answers, so there's no sound");
+            }
+        }
 
         if (raw pace_lost(@pace, m.cycles, mono_now())) {
             g.lost = g.lost +% 1i64;
             pace = raw pace_from(m.cycles, mono_now());
+            drop pace_trim(@pace, g.sound.trim);
         }
         int64:until = raw pace_due(@pace, m.cycles);
         bool:early = true;
@@ -158,7 +174,10 @@ func:play = NIL(Game->:g, Window->:w, int64:cycles, NioW->:out) {
                     (Command.Pause) {
                         paused = !paused;
                         relay window_title(w, is (paused) : title + " (paused)" : title + "");
-                        if (paused) { drop save_rest(@g.save, m); }
+                        if (paused) {
+                            drop save_rest(@g.save, m);
+                            drop sound_rest(@g.sound);
+                        }
                         else {
                             pace = raw pace_from(m.cycles, mono_now());
                             until = mono_now();
@@ -196,7 +215,7 @@ func:main = int32(cstring[]:argv) {
     NioW:out = raw nio_stdout();
     Options?:given = options_in(argv) ?! CannotPrint;
     if (given == NIL) {
-        nio_line(@out, "usage: play ROM [--scale N] [--seconds N] [--speed]") ?! CannotPrint;
+        nio_line(@out, "usage: play ROM [--scale N] [--silent] [--seconds N] [--speed]") ?! CannotPrint;
         exit 2i32;
     }
     Options:o = move(given) ??! CannotPrint;
@@ -228,7 +247,8 @@ func:main = int32(cstring[]:argv) {
     Cpu:cpu = raw cpu_after_boot(cart.rom[014Dhexi64]);
     Game:g = Game{
         rom: o.rom + "", cpu: cpu, machine: raw machine_after_boot(move(cart)), keyboard: keyboard,
-        save: move(kept.value), told: false, frames: 0i64, lost: 0i64
+        save: move(kept.value), told: false,
+        sound: raw sound_new(), silent: o.silent, frames: 0i64, lost: 0i64
     };
     int64:from = mono_now();
     Result<NIL>:over = play(@g, @w, o.seconds * CYCLES_A_SECOND, @out);
@@ -249,6 +269,9 @@ func:main = int32(cstring[]:argv) {
     if (o.speed) {
         int64:due = (g.machine.cycles *% 1000i64) / CYCLES_A_SECOND;
         nio_line(@out, `&{g.frames} frames, &{w.drawn} of them shown. &{due} ms of a Game Boy's time in &{took} ms, late &{g.lost} times`) ?! CannotPrint;
+        if (g.sound.heard) {
+            nio_line(@out, `sound: never fewer than &{g.sound.least / 48i64} ms in hand, dry &{g.sound.breaks} times, &{g.sound.skipped} frames left out, game slower by &{g.sound.trim * 512i64 / 1000i64} millionths`) ?! CannotPrint;
+        }
     }
     nio_end(@out) ?! CannotPrint;
     exit status;

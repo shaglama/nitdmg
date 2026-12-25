@@ -6,14 +6,12 @@
 // CPU writes lands between the two. What it reads it reads after both. ppu.npk
 // says how that's known.
 //
-// Not here yet: the sound. Its registers read FF and ignore writes, as an address
-// with nothing behind it does.
-//
 // Written from the Pan Docs (the memory map, OAM DMA, the power-up sequence)
 // and Gekkio's "Game Boy: Complete Technical Reference" (OAM DMA).
 
 mod:machine;
 
+use "./apu.npk".*;
 use "./bus.npk".{Bus};
 use "./cartridge.npk".*;
 use "./timer.npk".*;
@@ -45,6 +43,7 @@ struct:Dma = {
 pub struct:Machine = {
     Cartridge:cart;
     Ppu:ppu;                    // with VRAM and OAM
+    Apu:apu;                    // with the wave RAM
     buffer:wram;                // 8 KiB
     uint8[128]:hram;            // FF80-FFFE; the last byte isn't used
     Timer:timer;
@@ -59,13 +58,13 @@ pub struct:Machine = {
     int64:cycles;               // M-cycles since power-on, those of STOP mode too
 };
 
-// The machine as the DMG's boot ROM leaves it, less the sound. RAM
-// holds noise on a real one; here it's zero, so that every run is the same.
+// The machine as the DMG's boot ROM leaves it. RAM holds noise on a real one; here it's
+// zero, so that every run is the same.
 pub func:machine_after_boot = Machine(move Cartridge:cart) never fails {
     Ppu:ppu = raw ppu_after_boot();
     drop ppu_show_logo(@ppu, @cart.rom);
     pass Machine{
-        cart: move(cart), ppu: move(ppu), wram: buffer_new(8192i64), hram: [],
+        cart: move(cart), ppu: move(ppu), apu: raw apu_after_boot(), wram: buffer_new(8192i64), hram: [],
         timer: raw timer_after_boot(), serial: raw serial_new(), joypad: raw joypad_after_boot(),
         dma: Dma{ source: 0FFhexu8, wait: 0u8, next: OAM_SIZE, page: 0u8, busy: false, byte: 0u8 },
         requested: INT_VBLANK, enabled: 0u8, late: 0u8, counted: 0u16, stopped: false, cycles: 0i64
@@ -97,6 +96,8 @@ func:tick = NIL(Machine->:m) never fails {
     if (raw timer_tick(@m.timer)) { m.late = INT_TIMER; }
     if (raw serial_tick(@m.serial, before, m.timer.counter)) { m.late = m.late | INT_SERIAL; }
     drop request(m, m.late);
+    if ((before & ~m.timer.counter & SEQUENCER_BIT) != 0u16) { drop apu_sequence(@m.apu); }
+    drop apu_tick(@m.apu);
     drop dma_tick(m);
     drop ppu_three_dots(@m.ppu, m.dma.busy);
     drop request(m, m.ppu.requested);
@@ -153,10 +154,17 @@ func:registers_read = uint8(Machine->:m, uint16:addr) never fails {
         (0FF06hex) { pass m.timer.tma; },
         (0FF07hex) { pass 0F8hexu8 | m.timer.tac; },
         (0FF0Fhex) { pass 0E0hexu8 | m.requested; },
+        (0FF10hex..0FF3Fhex) { pass raw apu_read(@m.apu, addr); },
         (0FF46hex) { pass m.dma.source; },
         (0FF40hex..0FF4Bhex) { pass raw ppu_read(@m.ppu, addr); },
         (*)        { pass 0FFhexu8; }
     }
+};
+
+// The timer's counter goes back to 0, and that can be a step for the sound.
+func:clear_div = NIL(Machine->:m) never fails {
+    if ((m.timer.counter & SEQUENCER_BIT) != 0u16) { drop apu_sequence(@m.apu); }
+    pass raw div_reset(@m.timer);
 };
 
 func:registers_write = NIL(Machine->:m, uint16:addr, uint8:v) never fails {
@@ -164,11 +172,12 @@ func:registers_write = NIL(Machine->:m, uint16:addr, uint8:v) never fails {
         (0FF00hex) { if (raw joyp_write(@m.joypad, v)) { drop request(m, INT_JOYPAD); } },
         (0FF01hex) { m.serial.data = v; },
         (0FF02hex) { drop sc_write(@m.serial, v); },
-        (0FF04hex) { drop div_reset(@m.timer); },
+        (0FF04hex) { drop clear_div(m); },
         (0FF05hex) { drop tima_write(@m.timer, v); },
         (0FF06hex) { drop tma_write(@m.timer, v); },
         (0FF07hex) { drop tac_write(@m.timer, v); },
         (0FF0Fhex) { m.requested = v & 1Fhexu8; },
+        (0FF10hex..0FF3Fhex) { drop apu_write(@m.apu, addr, v, m.timer.counter); },
         (0FF46hex) { m.dma.source = v; m.dma.wait = 2u8; },
         (0FF40hex..0FF4Bhex) { drop ppu_write(@m.ppu, addr, v); drop request(m, m.ppu.requested); },
         (*)        { }
@@ -281,7 +290,7 @@ impl:Machine:Bus = {
     };
 
     func:stopping = NIL(Machine->:self) never fails {
-        drop div_reset(@self.timer);
+        drop clear_div(self);
         self.stopped = true;
         pass NIL;
     };

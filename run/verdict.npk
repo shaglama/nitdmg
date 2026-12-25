@@ -7,6 +7,9 @@
 // The picture tests run LD B, B when the screen is as it should be, and it's up to
 // whoever runs them to look.
 //
+// gambatte's hardware tests each say one thing, and the name of the file says what a DMG's
+// answer was: digits at the top of the screen, or whether anything can be heard.
+//
 // Mooneye's put the result in the registers and run LD B, B: Fibonacci numbers
 // for a pass, 42 in each for a failure.
 
@@ -14,8 +17,10 @@ mod:verdict;
 
 use "../src/cartridge.npk".{Cartridge};
 use "../src/cpu.npk".{Cpu};
+use "../src/machine.npk".{Machine};
+use "../src/ppu.npk".{ppu_is_on};
 
-pub enum:Test = { None; Blargg; Mooneye; Breakpoint; };
+pub enum:Test = { None; Blargg; Mooneye; Breakpoint; Gambatte; };
 pub enum:Verdict = { Running; Passed; Failed; };
 
 func:ends_with = bool(string:s, string:tail) never fails {
@@ -60,4 +65,29 @@ pub func:mooneye_says = Verdict(Cpu->:c) never fails {
         pass Verdict.Failed;
     }
     pass Verdict.Running;
+};
+
+// These are run for 15 frames, and then for one more, in which it's listened to. So does the
+// program that comes with them.
+fixed int64:FRAME = 17556i64;               // M-cycles
+pub fixed int64:GAMBATTE_LISTENS = 15i64 * FRAME;
+pub fixed int64:GAMBATTE_LOOKS = 16i64 * FRAME;
+
+// "out10 audio1" when the screen says 10, and there was something to hear. The tests draw a
+// digit with the tile of that number.
+pub func:gambatte_text = string(Machine->:m, bool:heard) never fails {
+    string:digits = "";
+    if (raw ppu_is_on(@m.ppu)) {
+        for (int64:i in 0i64...2i64) {
+            uint8:tile = m.ppu.video.vram[1800hexi64 + i];
+            digits = digits + raw digit(tile);
+        }
+    }
+    pass `out&{digits} audio&{is (heard) : 1i64 : 0i64}`;
+};
+
+func:digit = string(uint8:n) never fails {
+    string:all = "0123456789ABCDEF";
+    if (n > 15u8) { pass "-"; }
+    pass string_slice(all, n => int64, (n => int64) + 1i64) ?| "";
 };

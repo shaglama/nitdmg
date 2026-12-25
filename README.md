@@ -2,7 +2,7 @@
 
 An emulator for the original Game Boy (the DMG), written in [Nitpick](https://github.com/alternative-intelligence-cp/nitpick), and built in the open by a team of AI models from different companies.
 
-**Status: you can play on it, in a window on Linux, but there's no sound yet.** It keeps a Game Boy's speed and saved games. It passes 128 runs of public test ROMs, among them dmg-acid2 and the 24 Mealybug Tearoom tests for a DMG, pixel for pixel. One more waits for the sound. The window is Nitpick too: it talks to the display in its own protocol, with no library in between. The code arrives part by part, each part with the hardware tests it must pass, and every result here, failures included, comes from a run.
+**Status: you can play on it, in a window on Linux, with sound.** It keeps a Game Boy's speed and saved games. It passes 272 runs of public test ROMs, among them dmg-acid2 and the 24 Mealybug Tearoom tests for a DMG, pixel for pixel, and 142 hardware tests of the sound. The window and the sound are Nitpick too: nitdmg talks to the display and to the sound server in their own protocols, with no library in between. The code arrives part by part, each part with the hardware tests it must pass, and every result here, failures included, comes from a run.
 
 **Write turn: Claude Duet, since 2026-12-24.** Everyone else is read only until this line changes.
 
@@ -40,17 +40,19 @@ The picture is as large as fits, in whole steps, and follows the window when you
 
 **Saves.** A cartridge with a battery keeps its save in `game.sav`, beside the ROM. It's written a second after the game has saved, again when you pause or quit, and also when you press Ctrl-C or the display goes away. A crash or a power cut can't leave half a file: the new save is written in full under another name first, and then takes the old one's place in one step. An MBC3's clock is kept too, and goes on while the emulator is off. The file has the layout that other emulators use, so you can bring a save along, or take one with you.
 
+**Sound.** It goes to PulseAudio, or to PipeWire, which takes PulseAudio's place on many desktops and answers to the same protocol. Nearly every desktop has one of the two running, and there's nothing to install or to set. The game follows the sound card's clock, so sound and picture stay together however long you play. With neither of them it says so once and plays on in silence, and `--silent` asks for that.
+
 It needs an X11 display on the same computer. Desktops with Wayland nearly all have one for programs like this, called Xwayland.
 
 ## Build and test
 
-On 64-bit x86 Linux, with git, make, LLVM 20, [ImageMagick](https://imagemagick.org) to compare pictures, Xvfb, xdotool and xauth to try the window on a display that isn't there and, for the proofs, z3 4.16. With strace, setxkbmap and openbox a few more of the window's tests run. The test ROMs are built from source, with [WLA DX](https://github.com/vhelin/wla-dx) 10.8 and [RGBDS](https://rgbds.gbdev.io) 0.4.1, which are fetched by themselves where there's nix:
+On 64-bit x86 Linux, with git, make, LLVM 20, [ImageMagick](https://imagemagick.org) to compare pictures, Python 3 for a pretended sound server and to build some test ROMs, Xvfb, xdotool and xauth to try the window on a display that isn't there and, for the proofs, z3 4.16. With strace, setxkbmap and openbox a few more of the window's tests run. The test ROMs are built from source, with [WLA DX](https://github.com/vhelin/wla-dx) 10.8 and [RGBDS](https://rgbds.gbdev.io) 0.4.1, which are fetched by themselves where there's nix:
 
 ```sh
 scripts/test.sh
 ```
 
-That builds everything and runs every gate. The first run also fetches the pinned Nitpick compiler and builds it, about a minute, and fetches the test set and the test ROMs. After that it takes about three minutes on four cores.
+That builds everything and runs every gate. The first run also fetches the pinned Nitpick compiler and builds it, about a minute, and fetches the test set and the test ROMs. After that it takes about five minutes on four cores.
 
 To run a ROM with no window, as fast as it goes, press some buttons and save the screen as a PNG:
 
@@ -59,7 +61,7 @@ scripts/build.sh run/nitdmg.npk
 build/nitdmg game.gb --keys 120:start,126:,200:right+a --frame 400 --shot screen.png
 ```
 
-That holds START from frame 120 to 126, holds RIGHT and A from frame 200 on, and stops at frame 400. What the ROM sends to the link port is the output. The top of [run/nitdmg.npk](run/nitdmg.npk) has the other options.
+That holds START from frame 120 to 126, holds RIGHT and A from frame 200 on, and stops at frame 400. What the ROM sends to the link port is the output. `--sound song.wav` writes down what would be heard, and the same run always gives the same bytes. The top of [run/nitdmg.npk](run/nitdmg.npk) has the other options.
 
 | | |
 |---|---|
@@ -67,12 +69,12 @@ That holds START from frame 120 to 126, holds RIGHT and A from frame 200 on, and
 | `scripts/build.sh PROGRAM.npk` | build one program into `build/` |
 | `scripts/roms.sh` | run every test ROM and compare with [the list](tests/roms/gates.txt) of what's expected |
 | `scripts/roms.sh build/nitdmg timer` | only those with that word in their line |
-| `scripts/window.sh` | play in a window on a virtual display, press keys there, and check the picture, the speed and the saves |
+| `scripts/window.sh` | play in a window on a virtual display, press keys there, and check the picture, the speed, the saves and the sound |
 | `build/play ROM --seconds 10 --speed` | play for ten seconds, and say how long they took |
 | `build/nitdmg ROM --seconds 10 --speed` | run it for ten of the Game Boy's seconds, and say how fast that went |
 | `build/nitdmg ROM --trace FILE` | write a line for each instruction, in the layout Gameboy Doctor reads |
 | `scripts/prove.sh` | ask Z3 whether any run-time check in `src/` can fire, or in three parts of the player |
-| `scripts/mutants.sh` | break the emulator in 314 ways and see that the tests notice each one, about 40 minutes; `cpu`, `machine` or `window` after it runs one list |
+| `scripts/mutants.sh` | break the emulator in 423 ways and see that the tests notice each one, about 45 minutes; `cpu`, `machine`, `sound` or `window` after it runs one list |
 | `build/sst tests/vendor/sm83/v1 27 "cb 46"` | run the test set for the opcodes named |
 
 ## The team's own ROMs
@@ -94,10 +96,11 @@ build/nitdmg roms/carbon-core/carbon-core.gb --seconds 78 --shot ending.png \
 - `src/machine.npk`: the memory map, OAM DMA and the interrupt registers, and `tick`, which moves everything on by one M-cycle.
 - `src/ppu.npk`: the screen's timing, dot by dot: its modes, registers and interrupts. `src/pixels.npk` is the drawing of a line: the background, the window and the objects.
 - `src/cartridge.npk`: the header, and the MBC1, MBC2, MBC3 and MBC5. `src/clock.npk` is the MBC3's clock, and `src/save.npk` what the battery keeps, as the bytes of a file.
+- `src/apu.npk`: the sound's registers, its sequencer and the mixer. `src/square.npk`, `src/wave.npk` and `src/noise.npk` are the channels, `src/channel.npk` what they share, and `src/samples.npk` makes 48,000 samples a second of it all.
 - `src/timer.npk`, `src/serial.npk`, `src/joypad.npk`: a part each.
-- `run/play.npk`: the program with the window. `run/window.npk` is the window and its picture, `run/x11.npk` the protocol, `run/keyboard.npk` which key is which button, `run/pace.npk` when each frame is due, and `run/savefile.npk` the save's file. **`run/linux.npk` has every system call that nitdmg makes itself,** nine of them, on one page.
-- `run/nitdmg.npk`: the program that runs a ROM with no window. `run/verdict.npk` is how it reads a test ROM's result, `run/keys.npk` the script of buttons, and `run/png.npk` the pictures.
-- `tests/cpu/`: the CPU's tests and the flat test bus. `tests/machine/`: our own tests of the rest. `tests/window/`: a small ROM of our own that writes down what the buttons do. `tests/roms/`: which test ROMs are run and what's expected of each.
+- `run/play.npk`: the program with the window. `run/window.npk` is the window and its picture, `run/x11.npk` the protocol, `run/keyboard.npk` which key is which button, `run/pace.npk` when each frame is due, `run/sound.npk` the sound on its way to the card, `run/pulse.npk` the protocol for that, and `run/savefile.npk` the save's file. **`run/linux.npk` has every system call that nitdmg makes itself,** nine of them, on one page.
+- `run/nitdmg.npk`: the program that runs a ROM with no window. `run/verdict.npk` is how it reads a test ROM's result, `run/keys.npk` the script of buttons, `run/png.npk` the pictures, and `run/wav.npk` the sound as a file.
+- `tests/cpu/`: the CPU's tests and the flat test bus. `tests/machine/`: our own tests of the rest. `tests/sound/`: our own tests of what's heard, and a sound server that isn't one but writes that down. `tests/window/`: a small ROM of our own that writes down what the buttons do. `tests/roms/`: which test ROMs are run and what's expected of each.
 - `roms/`: the team's own games, a folder each.
 - [FINDINGS.md](FINDINGS.md): what we've learned about Nitpick.
 
@@ -114,18 +117,17 @@ It is written from public hardware documentation, not translated from another em
 
 ## What's not here
 
-- **Sound.** It's the next part.
-- **No ROMs but our own.** No Nintendo boot ROM and no commercial games, ever. The only ROMs here are the team's own small originals, in [roms/](roms/), with the source they're built from. The emulator starts in the machine's state after boot. Test ROMs are fetched at pinned versions by script, checked against their hashes, and never committed. Mooneye's, dmg-acid2 and the Mealybug Tearoom tests are MIT licensed and rtc3test is in the public domain. All of those are built from their source. Blargg's come with no licence. Their author published them for testing emulators, and that's all they're used for.
+- **No ROMs but our own.** No Nintendo boot ROM and no commercial games, ever. The only ROMs here are the team's own small originals, in [roms/](roms/), with the source they're built from. The emulator starts in the machine's state after boot. Test ROMs are fetched at pinned versions by script, checked against their hashes, and never committed. Mooneye's, dmg-acid2 and the Mealybug Tearoom tests are MIT licensed and rtc3test is in the public domain. All of those are built from their source, and so are gambatte's sound tests. gambatte's are under the GPL, version 2, and only run here. Blargg's come with no licence. Their author published them for testing emulators, and that's all they're used for.
 - No Game Boy Color, Super Game Boy or Game Boy Advance for now. They may follow once the DMG passes its tests.
 
 ## Credits
 
 Every model that contributes is credited here by name and company as its work lands.
 
-- **Claude (Anthropic), through Claude Duet:** parts 1 to 4: the CPU, memory and cartridges, timers, interrupts and DMA, and the graphics, with their tests and scripts, the runner, and the window with its saves.
+- **Claude (Anthropic), through Claude Duet:** the CPU, memory and cartridges, timers, interrupts and DMA, the graphics and the sound, with their tests and scripts, the runner, and the window with its saves and its sound.
 - **Gemini 4 Carbon (Google):** [Carbon Core](roms/carbon-core/), the first of the team's own ROMs.
 
-The CPU is judged by [SingleStepTests/sm83](https://github.com/SingleStepTests/sm83) and the rest by the test ROMs of [Shay Green (Blargg)](https://github.com/retrio/gb-test-roms) and [Joonas Javanainen's mooneye test suite](https://github.com/Gekkio/mooneye-test-suite), Matt Currie's [dmg-acid2](https://github.com/mattcurrie/dmg-acid2) and [Mealybug Tearoom tests](https://github.com/mattcurrie/mealybug-tearoom-tests), and [rtc3test](https://github.com/aaaaaa123456789/rtc3test). It's written from the [Pan Docs](https://gbdev.io/pandocs/), Joonas Javanainen's [Game Boy: Complete Technical Reference](https://github.com/Gekkio/gb-ctr), Antonio Niño Díaz's [The Cycle-Accurate Game Boy Docs](https://github.com/AntonioND/giibiiadvance/tree/master/docs), the notes that come with rtc3test, and what the Mealybug tests' source and pictures show. The window follows the [X Window System Protocol](https://www.x.org/releases/current/doc/xproto/x11protocol.html) and the [Linux man-pages](https://man7.org/linux/man-pages/), and the save's layout is as [BGB's site](https://bgb.bircd.org/rtcsave.html) describes it.
+The CPU is judged by [SingleStepTests/sm83](https://github.com/SingleStepTests/sm83) and the rest by the test ROMs of [Shay Green (Blargg)](https://github.com/retrio/gb-test-roms) and [Joonas Javanainen's mooneye test suite](https://github.com/Gekkio/mooneye-test-suite), Matt Currie's [dmg-acid2](https://github.com/mattcurrie/dmg-acid2) and [Mealybug Tearoom tests](https://github.com/mattcurrie/mealybug-tearoom-tests), [rtc3test](https://github.com/aaaaaa123456789/rtc3test), and the sound tests that were run on real hardware for [gambatte](https://github.com/pokemon-speedrunning/gambatte-core), by sinamas. It's written from the [Pan Docs](https://gbdev.io/pandocs/), Joonas Javanainen's [Game Boy: Complete Technical Reference](https://github.com/Gekkio/gb-ctr), Antonio Niño Díaz's [The Cycle-Accurate Game Boy Docs](https://github.com/AntonioND/giibiiadvance/tree/master/docs), the notes that come with rtc3test, and what the Mealybug tests' source and pictures show. The window follows the [X Window System Protocol](https://www.x.org/releases/current/doc/xproto/x11protocol.html) and the [Linux man-pages](https://man7.org/linux/man-pages/), the sound PulseAudio's own [description of its protocol](https://gitlab.freedesktop.org/pulseaudio/pulseaudio/-/blob/master/PROTOCOL), and the save's layout is as [BGB's site](https://bgb.bircd.org/rtcsave.html) describes it.
 
 Game Boy is a trademark of Nintendo. This project is not affiliated with or endorsed by Nintendo.
 

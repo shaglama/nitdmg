@@ -1,0 +1,612 @@
+// What the sound test ROMs leave open. They can only see which channels are on, so they say
+// nothing about what anybody hears: the pitch and the shape of each channel, how loud it is
+// and what becomes of that, the mixer, and the samples that come out. And the pace that the
+// player keeps with a sound card.
+//
+// THESE ARE THIS PROJECT'S OWN TESTS, not an outside judge. Each says what the Pan Docs say,
+// or the document named in the source file it tests.
+
+mod:sounds;
+
+use "../../.nitpick/lib/nio.npk".*;
+use "../../src/apu.npk".*;
+use "../../src/cartridge.npk".*;
+use "../../src/machine.npk".*;
+use "../../src/noise.npk".*;
+use "../../src/samples.npk".*;
+use "../../src/square.npk".*;
+use "../../src/wave.npk".*;
+use "../../run/pace.npk".*;
+use "../../run/sound.npk".*;
+use "../tally.npk".*;
+
+error:CannotPrint;
+error:CannotLoad;
+
+// A Game Boy with a ROM of nothing, its sound switched off and on again, and somebody
+// listening. Its divider starts from 0 at `zero`. The sequencer takes a step every 2048
+// M-cycles from there, and the first is the one numbered 0.
+func:machine = Machine() {
+    buffer:rom = buffer_new(32768i64);
+    Cartridge:cart = relay cartridge_from(rom[0i64...32768i64]);
+    Machine:m = raw machine_after_boot(move(cart));
+    drop apu_listen(@m.apu, m.cycles);
+    drop put(@m, 0FF04hexu16, 0u8);
+    drop put(@m, 0FF26hexu16, 0u8);
+    drop put(@m, 0FF26hexu16, 80hexu8);
+    pass m;
+};
+
+func:put = NIL(Machine->:m, uint16:addr, uint8:v) never fails { pass raw m.write(addr, v); };
+func:get = uint8(Machine->:m, uint16:addr) never fails { pass raw m.read(addr); };
+func:zero = int64(Machine->:m) never fails { pass m.cycles - 2i64; };
+func:wait = NIL(Machine->:m, int64:cycles) never fails {
+    for (int64:i in 0i64...cycles) { drop m.idle(); m.apu.samples.count = 0i64; }
+    pass NIL;
+};
+
+// Until so many M-cycles after `zero`.
+func:wait_to = NIL(Machine->:m, int64:zero, int64:cycles) never fails { pass raw wait(m, zero + cycles - m.cycles); };
+
+// The registers of a channel, from NRx0 on. Writing one takes an M-cycle.
+func:set = NIL(Machine->:m, uint16:first, uint8:a, uint8:b, uint8:c, uint8:d, uint8:e) never fails {
+    drop put(m, first, a);
+    drop put(m, first + 1u16, b);
+    drop put(m, first + 2u16, c);
+    drop put(m, first + 3u16, d);
+    pass raw put(m, first + 4u16, e);
+};
+fixed uint16:ONE_ = 0FF10hexu16;
+fixed uint16:TWO_ = 0FF15hexu16;
+fixed uint16:WAVE_ = 0FF1Ahexu16;
+fixed uint16:NOISE_ = 0FF1Fhexu16;
+
+func:level = uint8(Machine->:m, int64:channel) never fails {
+    if (channel == 1i64) { pass raw square_level(@m.apu.one); }
+    if (channel == 2i64) { pass raw square_level(@m.apu.two); }
+    if (channel == 3i64) { pass raw wave_level(@m.apu.wave); }
+    pass raw noise_level(@m.apu.noise);
+};
+
+// M-cycles until a channel's level is this, 100,000 at most.
+func:until = int64(Machine->:m, int64:channel, uint8:v) never fails {
+    for (int64:i in 0i64...100000i64) {
+        if (raw level(m, channel) == v) { pass i; }
+        drop wait(m, 1i64);
+    }
+    pass 100000i64;
+};
+
+// --- the squares -------------------------------------------------------------------------------
+
+struct:Swing = { int64:whole; int64:high; };
+// From one time it goes up to the next, and how much of that it's up.
+func:swing = Swing(Machine->:m, int64:channel, uint8:loud) never fails {
+    discard(raw until(m, channel, 0u8));
+    discard(raw until(m, channel, loud));
+    int64:high = raw until(m, channel, 0u8);
+    pass Swing{ whole: high + raw until(m, channel, loud), high: high };
+};
+
+func:squares = NIL(Tally->:t, NioW->:out) {
+    int64[4]:eighths = [1i64, 2i64, 4i64, 6i64];
+    for (int64:channel in 1i64..2i64) {
+        uint16:first = is (channel == 1i64) : ONE_ : TWO_;
+        for (int64:duty in 0i64..3i64) {
+            Machine:m = relay machine();
+            // A period of 700 hex: 131072 / (2048 - 1792) is 512 times a second.
+            drop set(@m, first, 0u8, ((duty =>! uint8) << 6u8), 90hexu8, 0u8, 87hexu8);
+            Swing:s = raw swing(@m, channel, 9u8);
+            relay check(t, out, `channel &{channel}, duty &{duty}: a wave takes 2048 M-cycles`, s.whole == 2048i64);
+            relay check(t, out, `and is up for &{eighths[duty]} eighths of it`, s.high == 256i64 * eighths[duty]);
+            // The period changes with the next step of the eight, not at once.
+            drop put(@m, first + 3u16, 0C0hexu8);
+            discard(raw swing(@m, channel, 9u8));
+            s = raw swing(@m, channel, 9u8);
+            relay check(t, out, "a shorter period makes it a shorter wave", s.whole == 512i64);
+            drop put(@m, first + 2u16, 0u8);
+            relay check(t, out, "with its converter off there's no channel", raw level(@m, channel) == 0u8
+                && (raw get(@m, 0FF26hexu16) & 0Fhexu8) == 0u8);
+        }
+    }
+    pass NIL;
+};
+
+// M-cycles until channel 1 goes on to the next of its eight steps.
+func:until_step = int64(Machine->:m) never fails {
+    uint8:at = m.apu.one.at;
+    for (int64:i in 0i64...10000i64) { if (m.apu.one.at != at) { pass i; } drop wait(m, 1i64); }
+    pass 10000i64;
+};
+
+// How soon the first step comes, SameSuite's `channel_1_delay` and `channel_1_restart` measure,
+// on a Game Boy Color.
+func:starts = NIL(Tally->:t, NioW->:out) {
+    Machine:m = relay machine();
+    drop set(@m, ONE_, 0u8, 80hexu8, 0F0hexu8, 0u8, 87hexu8);
+    relay check(t, out, "the first step after a start takes two M-cycles more", raw until_step(@m) == 258i64);
+    relay check(t, out, "and the next as many as the period says", raw until_step(@m) == 256i64);
+    drop wait(@m, 100i64);
+    drop put(@m, ONE_ + 4u16, 87hexu8);
+    relay check(t, out, "a trigger while it plays starts the step again, and takes one more", raw until_step(@m) == 257i64);
+    pass NIL;
+};
+
+// --- volume --------------------------------------------------------------------------------------
+
+func:volume = uint8(Machine->:m, int64:channel) never fails {
+    if (channel == 1i64) { pass m.apu.one.envelope.volume; }
+    if (channel == 2i64) { pass m.apu.two.envelope.volume; }
+    pass m.apu.noise.envelope.volume;
+};
+
+func:envelopes = NIL(Tally->:t, NioW->:out) {
+    for (int64:n in 0i64..2i64) {
+        int64:channel = is (n == 2i64) : 4i64 : n + 1i64;
+        uint16:first = is (n == 0i64) : ONE_ : is (n == 1i64) : TWO_ : NOISE_;
+        // The envelopes move with the sequencer's step 7, 64 times a second. This is 3 and goes
+        // down by one every second time.
+        Machine:m = relay machine();
+        int64:from = raw zero(@m);
+        drop set(@m, first, 0u8, 0u8, 32hexu8, 0u8, 80hexu8);
+        drop wait_to(@m, from, 32768i64 - 2i64);
+        relay check(t, out, `channel &{channel} keeps its volume for two steps of 64 a second`, raw volume(@m, channel) == 3u8);
+        drop wait_to(@m, from, 32768i64 + 2i64);
+        relay check(t, out, "then it goes down by one", raw volume(@m, channel) == 2u8);
+        drop wait_to(@m, from, 65536i64 - 2i64);
+        relay check(t, out, "stays for two more", raw volume(@m, channel) == 2u8);
+        drop wait_to(@m, from, 65536i64 + 2i64);
+        relay check(t, out, "goes down again", raw volume(@m, channel) == 1u8);
+        drop wait(@m, 5i64 * 32768i64);
+        relay check(t, out, "and to nothing, where it stays", raw volume(@m, channel) == 0u8);
+        relay check(t, out, "with the channel still on", (raw get(@m, 0FF26hexu16) & (1u8 << ((channel - 1i64) =>! uint8))) != 0u8);
+
+        drop set(@m, first, 0u8, 0u8, 0D9hexu8, 0u8, 80hexu8);
+        drop wait(@m, 16384i64);
+        relay check(t, out, "with bit 3 it goes up", raw volume(@m, channel) == 14u8);
+        drop wait(@m, 5i64 * 16384i64);
+        relay check(t, out, "to 15, and stays there", raw volume(@m, channel) == 15u8);
+
+        drop set(@m, first, 0u8, 0u8, 0A0hexu8, 0u8, 80hexu8);
+        drop wait(@m, 20i64 * 16384i64);
+        relay check(t, out, "a pace of 0 leaves it alone", raw volume(@m, channel) == 10u8);
+        // Its steps are counted all the same, as if it were 8.
+        m = relay machine();
+        from = raw zero(@m);
+        drop set(@m, first, 0u8, 0u8, 0A0hexu8, 0u8, 80hexu8);
+        drop put(@m, first + 2u16, 0A1hexu8);
+        uint8:now = raw volume(@m, channel);
+        drop wait_to(@m, from, 8i64 * 16384i64 - 2i64);
+        relay check(t, out, "a pace of 0 counts to 8 before a new one is heard", raw volume(@m, channel) == now);
+        drop wait_to(@m, from, 8i64 * 16384i64 + 2i64);
+        relay check(t, out, "and then the new one goes on", raw volume(@m, channel) == now - 1u8);
+        // NRx2 written while it plays. "Zombie mode", the Pan Docs call it.
+        drop set(@m, first, 0u8, 0u8, 0A8hexu8, 0u8, 80hexu8);
+        drop put(@m, first + 2u16, 0A8hexu8);
+        relay check(t, out, "going up with a pace of 0, writing it again adds one", raw volume(@m, channel) == 11u8);
+        for (int64:i in 0i64...15i64) { drop put(@m, first + 2u16, 0A8hexu8); }
+        relay check(t, out, "and fifteen more times take one away", raw volume(@m, channel) == 10u8);
+    }
+    pass NIL;
+};
+
+// --- channel 1's slide ------------------------------------------------------------------------------
+
+// M-cycles that the channel goes on for after the one in which its period has become this.
+func:lasts = int64(Machine->:m, uint16:period) never fails {
+    for (int64:i in 0i64...40000i64) { if (m.apu.one.period != period) { drop wait(m, 1i64); } }
+    for (int64:i in 0i64...100i64) { if (!m.apu.one.playing) { pass i; } drop wait(m, 1i64); }
+    pass 100i64;
+};
+
+func:slides = NIL(Tally->:t, NioW->:out) {
+    // Up by an eighth, every 2 steps of 128 a second: the sequencer's steps 2 and 6. 400 hex
+    // becomes 480 hex, then 510 hex.
+    Machine:m = relay machine();
+    int64:from = raw zero(@m);
+    drop set(@m, ONE_, 23hexu8, 80hexu8, 0F0hexu8, 0u8, 84hexu8);
+    drop wait_to(@m, from, 14336i64 - 2i64);
+    relay check(t, out, "a slide with a pace of 2 waits for two steps", m.apu.one.period == 400hexu16);
+    drop wait_to(@m, from, 14336i64 + 2i64);
+    relay check(t, out, "then the period goes up by an eighth of itself", m.apu.one.period == 480hexu16);
+    drop wait_to(@m, from, 30720i64 + 2i64);
+    relay check(t, out, "and again, of what it is by then", m.apu.one.period == 510hexu16);
+    // And down by a half, every step.
+    m = relay machine();
+    from = raw zero(@m);
+    drop set(@m, ONE_, 19hexu8, 80hexu8, 0F0hexu8, 0u8, 84hexu8);
+    drop wait_to(@m, from, 6144i64 + 2i64);
+    relay check(t, out, "with bit 3 it goes down", m.apu.one.period == 200hexu16);
+    drop wait(@m, 40i64 * 8192i64);
+    relay check(t, out, "and never past 1, where a half is nothing", m.apu.one.period == 1u16 && m.apu.one.playing);
+    // 700 hex and an eighth of it are 7E0, and an eighth more is too much. How soon it ends
+    // then SameSuite's `channel_1_sweep` measures, on a Game Boy Color.
+    m = relay machine();
+    drop set(@m, ONE_, 13hexu8, 80hexu8, 0F0hexu8, 0u8, 87hexu8);
+    relay check(t, out, "a slide past 2047 ends the channel, for a shift of 3 in the fifth M-cycle", raw lasts(@m, 7E0hexu16) == 4i64);
+    m = relay machine();
+    drop set(@m, ONE_, 17hexu8, 80hexu8, 0F0hexu8, 0F0hexu8, 87hexu8);
+    relay check(t, out, "and for a shift of 7 in the ninth", raw lasts(@m, 7FFhexu16) == 8i64);
+    // Turning from down to up ends it too, once it has gone down.
+    m = relay machine();
+    drop set(@m, ONE_, 19hexu8, 80hexu8, 0F0hexu8, 0u8, 84hexu8);
+    drop put(@m, ONE_, 11hexu8);
+    relay check(t, out, "a slide that has gone down can't be turned upward", !m.apu.one.playing);
+    m = relay machine();
+    drop set(@m, ONE_, 18hexu8, 80hexu8, 0F0hexu8, 0u8, 84hexu8);
+    drop put(@m, ONE_, 11hexu8);
+    relay check(t, out, "one that hasn't yet can", m.apu.one.playing);
+    pass NIL;
+};
+
+// --- the wave -----------------------------------------------------------------------------------------
+
+func:waves = NIL(Tally->:t, NioW->:out) {
+    Machine:m = relay machine();
+    // Samples 0 to 15 and back: 01 23 45 67 89 AB CD EF FE DC BA 98 76 54 32 10.
+    for (uint8:i in 0u8..7u8) {
+        uint8:pair = (i << 5u8) | ((i << 1u8) + 1u8);
+        drop put(@m, 0FF30hexu16 + (i => uint16), pair);
+        drop put(@m, 0FF3Fhexu16 - (i => uint16), (pair << 4u8) | (pair >> 4u8));
+    }
+    // A period of 7C0 hex: 64 half M-cycles for a sample.
+    drop set(@m, WAVE_, 80hexu8, 0u8, 20hexu8, 0C0hexu8, 87hexu8);
+    relay check(t, out, "a wave starts with what was read last, which is nothing yet", raw level(@m, 3i64) == 0u8);
+    bool:right = true;
+    drop wait(@m, 48i64);
+    for (int64:i in 1i64..64i64) {
+        int64:at = i % 32i64;
+        int64:wanted = is (at < 16i64) : at : 31i64 - at;
+        if ((raw level(@m, 3i64) => int64) != wanted) { right = false; }
+        drop wait(@m, 32i64);
+    }
+    relay check(t, out, "then come the second sample and the rest, each byte's high half first, over and over", right);
+    // It's at sample 1 + 64, so on byte 0. Its high half is 0, and the third byte's is 4.
+    drop wait(@m, 4i64 * 32i64);
+    drop put(@m, WAVE_ + 4u16, 87hexu8);
+    relay check(t, out, "a trigger plays the high half of the last byte again", raw level(@m, 3i64) == 4u8);
+
+    // A trigger while it reads a byte spoils the wave: byte 3 goes to byte 0, and byte 6 takes
+    // the four it's among, 4 to 7, to the first four places. 632 half M-cycles for a sample.
+    int64[2]:read = [3i64, 6i64];
+    for (int64:n in 0i64..1i64) {
+        m = relay machine();
+        for (uint8:i in 0u8..15u8) { drop put(@m, 0FF30hexu16 + (i => uint16), (i << 4u8) | i); }
+        drop set(@m, WAVE_, 80hexu8, 0u8, 20hexu8, 88hexu8, 85hexu8);
+        drop wait(@m, 316i64 * 2i64 * read[n]);         // the trigger's own M-cycle is the last
+        drop put(@m, WAVE_ + 4u16, 85hexu8);
+        bool:spoilt = raw level(@m, 3i64) == (read[n] =>! uint8);
+        for (int64:i in 0i64..15i64) {
+            int64:wanted = is (n == 1i64 && i < 4i64) : i + 4i64 : is (i == 0i64) : 3i64 : i;
+            if ((m.apu.wave.ram[i] => int64) != wanted * 17i64) { spoilt = false; }
+        }
+        relay check(t, out, `a trigger while it reads byte &{read[n]} spoils the first of the wave`, spoilt);
+    }
+
+    m = relay machine();
+    for (uint16:i in 0u16..15u16) { drop put(@m, 0FF30hexu16 + i, 0DDhexu8); }
+    drop set(@m, WAVE_, 80hexu8, 0u8, 20hexu8, 0u8, 87hexu8);
+    drop wait(@m, 1000i64);
+    uint8[4]:levels = [0u8, 0Dhexu8, 6u8, 3u8];
+    for (uint8:how in 0u8..3u8) {
+        drop put(@m, WAVE_ + 2u16, how << 5u8);
+        relay check(t, out, `a wave at loudness &{how => int64}: nothing, all of it, a half and a quarter`,
+            raw level(@m, 3i64) == levels[how => int64]);
+    }
+    pass NIL;
+};
+
+// --- noise --------------------------------------------------------------------------------------------
+
+func:noises = NIL(Tally->:t, NioW->:out) {
+    // How often it shifts: 262144 times a second, divided by R and by 2 to the S. An R of 0
+    // counts as a half. An S of 14 or 15 stops it.
+    bool:right = true;
+    for (uint8:s in 0u8..15u8) {
+        for (uint8:r in 0u8..7u8) {
+            Noise:n = raw noise_new();
+            drop noise_envelope_write(@n, 0F0hexu8);
+            n.speed = (s << 4u8) | r;
+            drop noise_control_write(@n, 80hexu8, false, false);
+            int64:every = (is (r == 0u8) : 2i64 : 4i64 * (r => int64)) << (s => int64);
+            int64:cycles = is (every < 2000i64) : every * 8i64 : every * 2i64;
+            if (s >= 14u8) { cycles = 70000i64; }
+            if (s < 9u8 || r == 1u8) {
+                int64:shifts = 0i64;
+                // Its first shift is up to one of these early or late.
+                for (int64:i in 0i64...cycles + 3i64) { if (raw noise_tick(@n)) { shifts = shifts + 1i64; } }
+                int64:wanted = is (s >= 14u8) : 0i64 : cycles / every;
+                if (shifts < wanted || shifts > wanted + (is (s >= 14u8) : 0i64 : 1i64)) { right = false; }
+            }
+        }
+    }
+    relay check(t, out, "noise shifts as often as NR43 says", right);
+
+    // The register itself: a pattern of 32767 bits, or of 127, that comes round again.
+    for (int64:short in 0i64..1i64) {
+        int64:length = is (short == 1i64) : 127i64 : 32767i64;
+        Noise:n = raw noise_new();
+        drop noise_envelope_write(@n, 0F0hexu8);
+        n.speed = is (short == 1i64) : 8u8 : 0u8;
+        drop noise_control_write(@n, 80hexu8, false, false);
+        int64:shifts = 0i64;
+        int64:up = 0i64;
+        int64:first_up = 0i64;
+        while (shifts < 40000i64) unbounded {               // every other tick is a shift
+            if (raw noise_tick(@n)) {
+                shifts = shifts + 1i64;
+                if (shifts == 200i64) { first_up = n.bits => int64; }
+                if (shifts > 200i64 && shifts <= 200i64 + length && (n.bits & 1u16) != 0u16) { up = up + 1i64; }
+                if (shifts > 200i64 && shifts < 200i64 + length && (n.bits => int64) == first_up) { right = false; }
+                if (shifts == 200i64 + length && (n.bits => int64) != first_up) { right = false; }
+            }
+        }
+        relay check(t, out, `the pattern of &{length} comes round, and not before`, right);
+        relay check(t, out, "with as many ups as downs, to one", up == length / 2i64 || up == length / 2i64 + 1i64);
+    }
+    Machine:m = relay machine();
+    drop set(@m, NOISE_, 0u8, 0u8, 70hexu8, 0u8, 80hexu8);
+    relay check(t, out, "noise starts from silence", raw level(@m, 4i64) == 0u8);
+    relay check(t, out, "and is as loud as its volume when it's up", raw until(@m, 4i64, 7u8) < 100i64);
+    drop put(@m, NOISE_ + 4u16, 80hexu8);
+    relay check(t, out, "a trigger starts the pattern from its beginning", m.apu.noise.bits == 0u16);
+    pass NIL;
+};
+
+// --- off and on -----------------------------------------------------------------------------------------
+
+func:switching = NIL(Tally->:t, NioW->:out) {
+    Machine:m = relay machine();
+    drop put(@m, 0FF11hexu16, 0BDhexu8);
+    drop put(@m, 0FF16hexu16, 0BEhexu8);
+    drop put(@m, 0FF1Bhexu16, 0FChexu8);
+    drop put(@m, 0FF20hexu16, 3Bhexu8);
+    drop put(@m, 0FF30hexu16, 5Ahexu8);
+    drop put(@m, 0FF26hexu16, 0u8);
+    relay check(t, out, "with the sound off its registers read 0, but for the bits that aren't there",
+        raw get(@m, 0FF11hexu16) == 3Fhexu8 && raw get(@m, 0FF25hexu16) == 0u8 && raw get(@m, 0FF26hexu16) == 70hexu8);
+    relay check(t, out, "a DMG keeps the four lengths", m.apu.one.length.left == 3i64 && m.apu.two.length.left == 2i64
+        && m.apu.wave.length.left == 4i64 && m.apu.noise.length.left == 5i64);
+    relay check(t, out, "and the wave's RAM", raw get(@m, 0FF30hexu16) == 5Ahexu8);
+    drop put(@m, 0FF20hexu16, 3Ahexu8);
+    drop put(@m, 0FF21hexu16, 0F0hexu8);
+    relay check(t, out, "a length can be set while it's off, and nothing else",
+        m.apu.noise.length.left == 6i64 && raw get(@m, 0FF21hexu16) == 0u8);
+    pass NIL;
+};
+
+// --- the mixer ------------------------------------------------------------------------------------------
+
+func:sides = bool(Machine->:m, int64:left, int64:right) never fails {
+    pass m.apu.samples.left == left && m.apu.samples.right == right;
+};
+
+func:mixing = NIL(Tally->:t, NioW->:out) {
+    Machine:m = relay machine();
+    drop put(@m, 0FF24hexu16, 0u8);
+    drop put(@m, 0FF25hexu16, 0FFhexu8);
+    relay check(t, out, "with every converter off there's no voltage", raw sides(@m, 0i64, 0i64) && !m.apu.samples.connected);
+    // Each converter by itself, and each switch of NR51. Off, a channel gives a 0, which is
+    // the highest voltage: 15 of these.
+    uint16[4]:converters = [0FF12hexu16, 0FF17hexu16, 0FF1Ahexu16, 0FF21hexu16];
+    for (int64:n in 0i64..3i64) {
+        drop put(@m, converters[n], 80hexu8);
+        bool:right = m.apu.samples.connected;
+        for (int64:bit in 0i64..7i64) {
+            drop put(@m, 0FF25hexu16, 1u8 << (bit =>! uint8));
+            if (!(raw sides(@m, is (bit == n + 4i64) : 15i64 : 0i64, is (bit == n) : 15i64 : 0i64))) { right = false; }
+        }
+        relay check(t, out, `channel &{n + 1i64} goes to the left by one bit of NR51 and to the right by another`, right);
+        drop put(@m, converters[n], 0u8);
+    }
+    drop put(@m, 0FF25hexu16, 0FFhexu8);
+    for (int64:n in 0i64..3i64) { drop put(@m, converters[n], 80hexu8); }
+    relay check(t, out, "all four add up", raw sides(@m, 60i64, 60i64));
+    bool:right = true;
+    for (int64:v in 0i64..7i64) {
+        drop put(@m, 0FF24hexu16, ((v << 4i64) | (7i64 - v)) =>! uint8);
+        if (!(raw sides(@m, 60i64 * (v + 1i64), 60i64 * (8i64 - v)))) { right = false; }
+    }
+    relay check(t, out, "NR50 makes each side one to eight times as loud", right);
+
+    m = relay machine();
+    drop put(@m, 0FF24hexu16, 77hexu8);
+    drop put(@m, 0FF25hexu16, 11hexu8);
+    drop set(@m, ONE_, 0u8, 80hexu8, 0A0hexu8, 0u8, 87hexu8);
+    discard(raw until(@m, 1i64, 10u8));
+    relay check(t, out, "a level of 10 is a voltage of -5, eight times as loud", raw sides(@m, -40i64, -40i64));
+    discard(raw until(@m, 1i64, 0u8));
+    relay check(t, out, "and one of 0 is 15", raw sides(@m, 120i64, 120i64));
+    drop put(@m, 0FF26hexu16, 0u8);
+    relay check(t, out, "with the sound off there's none", raw sides(@m, 0i64, 0i64) && !m.apu.samples.connected);
+    pass NIL;
+};
+
+// --- the samples ------------------------------------------------------------------------------------------
+
+func:sample_at = int64(Samples->:s, int64:n) never fails {
+    int64:v = (s.bytes[n * 4i64] => int64) | ((s.bytes[n * 4i64 + 1i64] => int64) << 8i64);
+    pass is (v >= 32768i64) : v - 65536i64 : v;
+};
+func:other_at = int64(Samples->:s, int64:n) never fails {
+    int64:v = (s.bytes[n * 4i64 + 2i64] => int64) | ((s.bytes[n * 4i64 + 3i64] => int64) << 8i64);
+    pass is (v >= 32768i64) : v - 65536i64 : v;
+};
+
+func:sampling = NIL(Tally->:t, NioW->:out) {
+    Samples:s = raw samples_new();
+    int64:made = 0i64;
+    for (int64:i in 0i64...2097152i64) { drop samples_tick(@s); made = made + s.count; s.count = 0i64; }
+    relay check(t, out, "nobody wants them, and none are made", made == 0i64);
+    s.wanted = true;
+    for (int64:i in 0i64...2097152i64) { drop samples_tick(@s); made = made + s.count; s.count = 0i64; }
+    relay check(t, out, "a second has 48,000 samples", made == 48000i64);
+    for (int64:i in 0i64...300000i64) { drop samples_tick(@s); }
+    relay check(t, out, "when nobody takes them, the last are lost", s.count == ROOM);
+
+    // Whoever comes later gets samples of the same moments.
+    bool:right = true;
+    for (int64:cycles in 1i64..9000i64) {
+        Samples:late = raw samples_new_at(cycles);
+        if (late.at != (cycles * 750i64) % 16384i64) { right = false; }
+    }
+    relay check(t, out, "and they fall where they would have from the start", right);
+
+    // A jump, wherever in a sample it comes: it ends up whole, and in its place. The place is
+    // the middle of the step, 15 samples on.
+    bool:whole = true;
+    bool:placed = true;
+    bool:smooth = true;
+    for (int64:n in 0i64..200i64) {
+        s = raw samples_new();
+        s.at = (n * 8111i64) % 16384i64;
+        drop samples_level(@s, 100i64, -300i64, true);
+        int64:sum = 0i64;
+        int64:others = 0i64;
+        int64:middle = 0i64;
+        for (int64:i in 0i64...32i64) {
+            sum = sum + s.left_jumps[i];
+            others = others + s.right_jumps[i];
+            middle = middle + s.left_jumps[i] / 100i64 * i;
+            // One sample takes 5/6 of it at the most, and none goes back by more than 18/100.
+            if (s.left_jumps[i] > 1400000000i64 || s.left_jumps[i] < -302000000i64) { smooth = false; }
+        }
+        if (sum != 100i64 * 16777216i64 || others != -300i64 * 16777216i64) { whole = false; }
+        // In 1024ths of a sample, and it may be off by six of them.
+        int64:off = middle / 16384i64 - (15i64 * 1024i64 + s.at / 16i64);
+        if (off > 6i64 || off < -6i64) { placed = false; }
+    }
+    relay check(t, out, "a jump of any size becomes a step of just that size", whole);
+    relay check(t, out, "where it belongs, between two samples too", placed);
+    relay check(t, out, "and a smooth one", smooth);
+
+    // The capacitors take out a voltage that stays. After 273 samples, 5.7 ms, there's
+    // 1/e of it left.
+    s = raw samples_new();
+    s.wanted = true;
+    drop samples_level(@s, 480i64, -480i64, true);
+    while (s.count < 1200i64) unbounded { drop samples_tick(@s); }
+    int64:highest = 0i64;
+    for (int64:i in 0i64...1200i64) { if (raw sample_at(@s, i) > highest) { highest = raw sample_at(@s, i); } }
+    relay check(t, out, "the loudest jump is 480 volts of 32, and swings past that by a tenth at most",
+        highest > 15360i64 && highest < 16900i64);
+    int64:early = raw sample_at(@s, 100i64);
+    int64:later = raw sample_at(@s, 373i64);
+    relay check(t, out, "a voltage that stays is gone to 1/e in 273 samples",
+        later * 1000i64 > early * 366i64 && later * 1000i64 < early * 370i64);
+    relay check(t, out, "and to nearly nothing in 1200", raw sample_at(@s, 1199i64) < 300i64 && raw sample_at(@s, 1199i64) > 0i64);
+    bool:mirrored = true;
+    for (int64:i in 0i64...1200i64) {
+        int64:sum = raw sample_at(@s, i) + raw other_at(@s, i);
+        if (sum > 1i64 || sum < -1i64) { mirrored = false; }
+    }
+    relay check(t, out, "the right side is by itself, and here the opposite", mirrored);
+    // With no converter connected there's silence, whatever the capacitors hold.
+    s.count = 0i64;
+    drop samples_level(@s, 480i64, -480i64, false);
+    while (s.count < 100i64) unbounded { drop samples_tick(@s); }
+    bool:silent = true;
+    for (int64:i in 0i64...100i64) { if (raw sample_at(@s, i) != 0i64 || raw other_at(@s, i) != 0i64) { silent = false; } }
+    relay check(t, out, "with every converter off it's silent", silent);
+    // From one end to the other after a long rest: that's as far as a side can go, and with the
+    // swing of a smooth step more than 16 bits hold. It has to stop there and not wrap around.
+    for (int64:sign in 0i64..1i64) {
+        int64:v = is (sign == 0i64) : 480i64 : -480i64;
+        s = raw samples_new();
+        s.wanted = true;
+        drop samples_level(@s, v, v, true);
+        while (s.count < 4000i64) unbounded { drop samples_tick(@s); }
+        s.count = 0i64;
+        drop samples_level(@s, -v, -v, true);
+        while (s.count < 100i64) unbounded { drop samples_tick(@s); }
+        int64:furthest = 0i64;
+        bool:turned = false;
+        for (int64:i in 0i64...100i64) {
+            int64:n = is (sign == 0i64) : raw sample_at(@s, i) : -(raw sample_at(@s, i));
+            if (n < furthest) { furthest = n; }
+            if (n > 5000i64) { turned = true; }
+        }
+        relay check(t, out, is (sign == 0i64) : "the largest jump there is, downward, ends at the end of the scale"
+            : "and so does the largest upward", !turned && furthest <= -32767i64);
+    }
+    pass NIL;
+};
+func:samples_new_at = Samples(int64:cycles) never fails {
+    Samples:s = raw samples_new();
+    drop samples_start(@s, cycles);
+    pass s;
+};
+
+// --- what the sound card does to the pace -------------------------------------------------------------------
+
+func:paces = NIL(Tally->:t, NioW->:out) {
+    relay check(t, out, "on target, the pace stays", raw trim_for(0i64) == 0i64);
+    // 480 samples are 10 ms, and a 400th of a step is 4882 ns.
+    relay check(t, out, "10 ms too much makes the game wait, by a 400th", raw trim_for(480i64) == 4882i64);
+    relay check(t, out, "and 10 ms too little hurry", raw trim_for(-480i64) == -4882i64);
+    relay check(t, out, "by one in 200 at the most",
+        raw trim_for(960i64) == 9765i64 && raw trim_for(961i64) == 9765i64 && raw trim_for(1000000i64) == 9765i64
+        && raw trim_for(-960i64) == -9765i64 && raw trim_for(-961i64) == -9765i64 && raw trim_for(-1000000i64) == -9765i64);
+    Pace:p = raw pace_from(0i64, 1000i64);
+    drop pace_trim(@p, 1000i64);
+    relay check(t, out, "a trimmed second is 512 steps longer by that much",
+        raw pace_due(@p, 1048576i64) == 1000001000i64 + 512000i64);
+    relay check(t, out, "and so is the part of a step", raw pace_due(@p, 1048576i64 + 1024i64) == 1000513000i64 + 977062i64);
+    drop pace_trim(@p, 0i64);
+    relay check(t, out, "what's past stays as it was when the trim changes", raw pace_due(@p, 1048576i64 + 2048i64) == 1000513000i64 + 1953125i64);
+    drop pace_trim(@p, 20000i64);
+    relay check(t, out, "no trim is longer than a 195th", raw pace_due(@p, 1048576i64 + 4096i64) == 1000513000i64 + 3906250i64 + 10000i64);
+    drop pace_trim(@p, -20000i64);
+    relay check(t, out, "or shorter", raw pace_due(@p, 1048576i64 + 6144i64) == 1000513000i64 + 5859375i64);
+    pass NIL;
+};
+
+// --- all of it --------------------------------------------------------------------------------------------------
+
+func:everything = NIL(Tally->:t, NioW->:out) {
+    relay squares(t, out);
+    relay starts(t, out);
+    relay envelopes(t, out);
+    relay slides(t, out);
+    relay waves(t, out);
+    relay noises(t, out);
+    relay switching(t, out);
+    relay mixing(t, out);
+    relay sampling(t, out);
+    relay paces(t, out);
+    pass relay total(t, out, "the sound's own");
+};
+
+func:main = int32(cstring[]:_~argv) {
+    NioW:out = raw nio_stdout();
+    Tally:t = raw tally();
+    everything(@t, @out) ?! CannotLoad;
+    if (t.failed != 0i64) { exit 1i32; }
+    exit 0i32;
+};
+
+func:failsafe = int32(Error:e) {
+    pick (e) {
+        (CannotPrint)        { exit 10i32; },
+        (CannotLoad)         { exit 11i32; },
+        (cartridge.CartridgeTooShort, cartridge.CartridgeTooLong, cartridge.CartridgeUnknown, linux.NameTooLong) { exit 12i32; },
+        (IntOverflow)        { exit 20i32; },
+        (OutOfBounds)        { exit 21i32; },
+        (ShiftRange)         { exit 22i32; },
+        (DivByZero)          { exit 23i32; },
+        (DivOverflow)        { exit 24i32; },
+        (RequiresViolated)   { exit 25i32; },
+        (EnsuresViolated)    { exit 26i32; },
+        (DecreasesViolated)  { exit 27i32; },
+        (LimitViolated)      { exit 34i32; },
+        (InvariantViolated)  { exit 35i32; },
+        (HeapOom)            { exit 28i32; },
+        (HeapBadRequest)     { exit 29i32; },
+        (WildLeak)           { exit 30i32; },
+        (Unreachable)        { exit 31i32; },
+        (StackExhausted)     { exit 32i32; },
+        (MachineFault)       { exit 33i32; },
+        (*)                  { exit 99i32; }
+    }
+    exit 99i32;
+};

@@ -1,0 +1,225 @@
+// From the mixer's two voltages to samples: 48,000 a second for each side, 16 bits each.
+//
+// THE MIXER'S OUTPUT IS ALL CORNERS. It jumps, up to two million times a second, and between
+// two samples it may have jumped often. Taking its value at each sample would turn what lies
+// above our hearing into false tones within it. So each jump is drawn as a smooth step
+// instead, one with nothing in it that 48,000 samples can't hold, and placed to a fraction of
+// a sample. A step spreads over 32 samples, which is why the sound is a third of a
+// millisecond late.
+//
+// SHAPE is how such a step rises: the curve sin(x)/x with its corner at 20 kHz, faded out by
+// a cosine, at 32 points a sample from its middle to its end. As 32,768ths, entry i is
+//
+//     x = i / 32
+//     sin(PI x 5/6) / (PI x) * (1/2 + 1/2 cos(PI x / 16)) * 32768
+//
+// AN INACTIVE CHANNEL ISN'T AT ZERO, and a wave is seldom even around it, so the voltages
+// wander. The hardware has a capacitor on each side that takes out what stays the same, in
+// some 6 milliseconds, and so does this. The Pan Docs give its pace.
+//
+// All of it is whole numbers, so a run makes the same bytes on every computer.
+//
+// Written from the Pan Docs ("Audio details") and the usual theory of sampling.
+
+mod:samples;
+
+pub fixed int64:RATE = 48000i64;            // samples a second
+
+// 48,000 samples to 2,097,152 half M-cycles are 375 to 16,384.
+fixed int64:STEP = 375i64;
+fixed int64:SAMPLE = 16384i64;
+
+fixed int64:REACH = 32i64;                  // samples that one jump touches
+fixed int64:POINTS = 32i64;                 // in the shape, to a sample
+fixed int64:BETWEEN = 512i64;               // parts of the way from one point to the next
+fixed int64:ONE = 16777216i64;              // a whole jump: 32,768 times BETWEEN
+
+pub fixed int64:ROOM = 4096i64;             // samples kept until they're taken: 85 ms
+
+// The capacitor charges by this much of the difference with each sample, in 65,536ths. The
+// Pan Docs' figure is 0.999958 left of the difference after each T-cycle: 0.999958 to the
+// power 4194304 / 48000 is 1 - 240 / 65536.
+fixed int64:CHARGE = 240i64;
+
+fixed int32[513]:SHAPE = [
+    27307i32, 27276i32, 27184i32, 27031i32, 26818i32, 26545i32, 26214i32, 25826i32, 25383i32, 24886i32, 24338i32, 23740i32,
+    23095i32, 22406i32, 21676i32, 20906i32, 20101i32, 19264i32, 18397i32, 17505i32, 16590i32, 15657i32, 14708i32, 13747i32,
+    12779i32, 11806i32, 10832i32, 9861i32, 8896i32, 7941i32, 6998i32, 6072i32, 5165i32, 4280i32, 3420i32, 2588i32,
+    1787i32, 1018i32, 283i32, -414i32, -1073i32, -1692i32, -2269i32, -2803i32, -3294i32, -3741i32, -4143i32, -4500i32,
+    -4811i32, -5078i32, -5299i32, -5477i32, -5611i32, -5703i32, -5754i32, -5765i32, -5737i32, -5672i32, -5571i32, -5438i32,
+    -5273i32, -5079i32, -4858i32, -4613i32, -4345i32, -4057i32, -3751i32, -3431i32, -3098i32, -2754i32, -2404i32, -2048i32,
+    -1689i32, -1330i32, -972i32, -619i32, -272i32, 67i32, 396i32, 713i32, 1016i32, 1304i32, 1576i32, 1829i32,
+    2064i32, 2279i32, 2473i32, 2645i32, 2795i32, 2923i32, 3028i32, 3110i32, 3169i32, 3206i32, 3220i32, 3213i32,
+    3184i32, 3135i32, 3066i32, 2978i32, 2872i32, 2750i32, 2612i32, 2460i32, 2296i32, 2119i32, 1933i32, 1738i32,
+    1535i32, 1327i32, 1115i32, 900i32, 684i32, 468i32, 253i32, 42i32, -165i32, -367i32, -562i32, -749i32,
+    -927i32, -1094i32, -1252i32, -1397i32, -1530i32, -1650i32, -1757i32, -1849i32, -1928i32, -1991i32, -2041i32, -2075i32,
+    -2095i32, -2101i32, -2092i32, -2069i32, -2034i32, -1985i32, -1924i32, -1851i32, -1767i32, -1674i32, -1570i32, -1459i32,
+    -1339i32, -1213i32, -1082i32, -946i32, -806i32, -663i32, -519i32, -373i32, -229i32, -85i32, 56i32, 195i32,
+    329i32, 458i32, 583i32, 700i32, 811i32, 915i32, 1010i32, 1097i32, 1174i32, 1243i32, 1302i32, 1351i32,
+    1390i32, 1419i32, 1437i32, 1446i32, 1445i32, 1435i32, 1415i32, 1386i32, 1348i32, 1301i32, 1247i32, 1186i32,
+    1117i32, 1043i32, 963i32, 878i32, 788i32, 695i32, 599i32, 501i32, 401i32, 300i32, 199i32, 99i32,
+    0i32, -97i32, -192i32, -284i32, -372i32, -456i32, -536i32, -610i32, -679i32, -742i32, -799i32, -850i32,
+    -894i32, -931i32, -961i32, -984i32, -1000i32, -1009i32, -1011i32, -1006i32, -995i32, -977i32, -953i32, -923i32,
+    -887i32, -846i32, -800i32, -750i32, -695i32, -637i32, -576i32, -512i32, -445i32, -377i32, -308i32, -238i32,
+    -167i32, -97i32, -28i32, 41i32, 108i32, 172i32, 235i32, 295i32, 351i32, 404i32, 453i32, 499i32,
+    540i32, 577i32, 609i32, 636i32, 659i32, 676i32, 689i32, 697i32, 700i32, 698i32, 692i32, 681i32,
+    665i32, 646i32, 622i32, 595i32, 565i32, 531i32, 494i32, 454i32, 413i32, 369i32, 324i32, 277i32,
+    230i32, 182i32, 134i32, 86i32, 38i32, -9i32, -55i32, -100i32, -143i32, -184i32, -224i32, -261i32,
+    -295i32, -326i32, -355i32, -381i32, -403i32, -423i32, -439i32, -452i32, -461i32, -467i32, -470i32, -470i32,
+    -466i32, -460i32, -450i32, -438i32, -423i32, -405i32, -385i32, -363i32, -339i32, -313i32, -285i32, -256i32,
+    -227i32, -196i32, -165i32, -133i32, -101i32, -69i32, -37i32, -6i32, 24i32, 54i32, 82i32, 110i32,
+    136i32, 160i32, 183i32, 204i32, 223i32, 240i32, 255i32, 268i32, 279i32, 287i32, 294i32, 298i32,
+    300i32, 301i32, 299i32, 295i32, 289i32, 281i32, 272i32, 261i32, 248i32, 234i32, 219i32, 203i32,
+    186i32, 168i32, 149i32, 130i32, 110i32, 90i32, 70i32, 50i32, 31i32, 11i32, -8i32, -26i32,
+    -44i32, -60i32, -76i32, -91i32, -105i32, -118i32, -130i32, -140i32, -150i32, -157i32, -164i32, -169i32,
+    -173i32, -176i32, -177i32, -177i32, -176i32, -174i32, -170i32, -166i32, -160i32, -154i32, -146i32, -138i32,
+    -129i32, -120i32, -110i32, -100i32, -89i32, -78i32, -66i32, -55i32, -44i32, -33i32, -21i32, -11i32,
+    0i32, 10i32, 20i32, 29i32, 38i32, 46i32, 54i32, 61i32, 67i32, 73i32, 78i32, 82i32,
+    85i32, 88i32, 90i32, 91i32, 91i32, 91i32, 91i32, 89i32, 87i32, 85i32, 82i32, 78i32,
+    74i32, 70i32, 66i32, 61i32, 56i32, 50i32, 45i32, 39i32, 34i32, 28i32, 23i32, 17i32,
+    12i32, 7i32, 2i32, -3i32, -7i32, -12i32, -15i32, -19i32, -22i32, -25i32, -28i32, -30i32,
+    -32i32, -34i32, -35i32, -36i32, -37i32, -37i32, -37i32, -37i32, -36i32, -35i32, -34i32, -33i32,
+    -32i32, -30i32, -28i32, -26i32, -25i32, -23i32, -20i32, -18i32, -16i32, -14i32, -12i32, -10i32,
+    -8i32, -6i32, -5i32, -3i32, -1i32, 0i32, 2i32, 3i32, 4i32, 5i32, 6i32, 7i32,
+    7i32, 8i32, 8i32, 8i32, 8i32, 8i32, 8i32, 8i32, 8i32, 8i32, 7i32, 7i32,
+    7i32, 6i32, 6i32, 5i32, 5i32, 4i32, 4i32, 3i32, 3i32, 3i32, 2i32, 2i32,
+    1i32, 1i32, 1i32, 1i32, 0i32, 0i32, 0i32, 0i32, 0i32, 0i32, 0i32, 0i32,
+    0i32, 0i32, 0i32, 0i32, 0i32, 0i32, 0i32, 0i32, 0i32
+];
+
+pub struct:Samples = {
+    bool:wanted;                // is somebody going to take them?
+    int64:at;                   // how far into the sample we are, in 16,384ths
+
+    int64:left;                 // the voltages now, up to 480 either way
+    int64:right;
+    bool:connected;             // some channel's converter has power
+    int64:jumps;                // times that one of them has changed
+
+    int64[32]:left_jumps;       // what the jumps so far do to the next samples, in turn
+    int64[32]:right_jumps;
+    int64:next;                 // which of them is this sample's
+    int64:left_sum;             // the smoothed voltages, in units of ONE
+    int64:right_sum;
+    int64:left_charge;          // on the capacitors
+    int64:right_charge;
+
+    int64[33]:mends;            // see `mend`
+    buffer:bytes;               // left, right, left..., the low byte first
+    int64:count;                // samples in it
+};
+
+// The shape is rounded, so its points don't quite add up to a whole. Each place between two
+// samples gets a number that makes them, or the voltage would wander off with every jump.
+func:mend = int64(int64:place) never fails {
+    int64:sum = 32768i64;
+    for (int64:i in 0i64...REACH) { sum = sum -% raw shape((i - 15i64) * POINTS -% place); }
+    pass sum;
+};
+
+func:shape = int64(int64:x) never fails {
+    int64:at = is (x < 0i64) : 0i64 -% x : x;
+    if (at < 0i64 || at > 512i64) { pass 0i64; }
+    pass SHAPE[at] => int64;
+};
+
+pub func:samples_new = Samples() never fails {
+    int64[33]:mends = [];
+    for (int64:i in 0i64..POINTS) { mends[i] = raw mend(i); }
+    pass Samples{
+        wanted: false, at: 0i64, left: 0i64, right: 0i64, connected: false, jumps: 0i64,
+        left_jumps: [], right_jumps: [], next: 0i64, left_sum: 0i64, right_sum: 0i64,
+        left_charge: 0i64, right_charge: 0i64, mends: mends, bytes: buffer_new(ROOM * 4i64), count: 0i64
+    };
+};
+
+// The voltages are these from now on.
+pub func:samples_level = NIL(Samples->:s, int64:left, int64:right, bool:connected) never fails {
+    s.connected = connected;
+    int64:left_jump = left -% s.left;
+    int64:right_jump = right -% s.right;
+    if (left_jump == 0i64 && right_jump == 0i64) { pass NIL; }
+    s.left = left;
+    s.right = right;
+    s.jumps = s.jumps +% 1i64;
+    int64:place = (s.at >> 9i64) & 31i64;
+    int64:part = s.at & 511i64;
+    for (int64:i in 0i64...REACH) {
+        // Between two points of the shape it goes in a straight line.
+        int64:x = (i - 15i64) * POINTS - place;
+        int64:a = raw shape(x);
+        int64:b = raw shape(x - 1i64);
+        if (i == 15i64) { a = a +% s.mends[place]; b = b +% s.mends[place + 1i64]; }
+        int64:rise = a *% (BETWEEN - part) +% b *% part;
+        int64:to = (s.next +% i) & 31i64;
+        s.left_jumps[to] = s.left_jumps[to] +% left_jump *% rise;
+        s.right_jumps[to] = s.right_jumps[to] +% right_jump *% rise;
+    }
+    pass NIL;
+};
+
+// It has been like this for long: no jump, and the capacitors are charged.
+pub func:samples_settle = NIL(Samples->:s) never fails {
+    s.left_jumps = [];
+    s.right_jumps = [];
+    s.left_sum = s.left *% ONE;
+    s.right_sum = s.right *% ONE;
+    s.left_charge = s.left_sum;
+    s.right_charge = s.right_sum;
+    pass NIL;
+};
+
+// The first sample to give is the one under way this many M-cycles after power-on.
+pub func:samples_start = NIL(Samples->:s, int64:cycles) never fails {
+    s.count = 0i64;
+    s.at = ((cycles & 8191i64) * 2i64 * STEP) & (SAMPLE - 1i64);
+    pass raw samples_settle(s);
+};
+
+// 32 times a voltage fits 16 bits even when one side goes from its lowest to its highest at
+// once, but for what a smooth step swings past its end.
+func:sixteen_bits = int64(int64:v) pure never fails {
+    int64:n = (v +% (1i64 << 18i64)) >> 19i64;
+    if (n > 32767i64) { pass 32767i64; }
+    pass is (n < -32768i64) : -32768i64 : n;
+};
+
+func:put = NIL(Samples->:s, int64:at, int64:v) never fails {
+    s.bytes[at] = (v & 0FFhexi64) =>! uint8;
+    s.bytes[at +% 1i64] = ((v >> 8i64) & 0FFhexi64) =>! uint8;
+    pass NIL;
+};
+
+// A sample is complete: no jump from now on can reach it.
+func:finish = NIL(Samples->:s) never fails {
+    int64:n = s.next & 31i64;
+    s.left_sum = s.left_sum +% s.left_jumps[n];
+    s.right_sum = s.right_sum +% s.right_jumps[n];
+    s.left_jumps[n] = 0i64;
+    s.right_jumps[n] = 0i64;
+    s.next = (n + 1i64) & 31i64;
+    int64:left = 0i64;
+    int64:right = 0i64;
+    // With every converter off, the sides are cut from the capacitors, and silent.
+    if (s.connected) {
+        left = s.left_sum -% s.left_charge;
+        right = s.right_sum -% s.right_charge;
+        s.left_charge = s.left_charge +% ((left *% CHARGE) >> 16i64);
+        s.right_charge = s.right_charge +% ((right *% CHARGE) >> 16i64);
+    }
+    int64:count = s.count;
+    if (count < 0i64 || count >= ROOM) { pass NIL; }            // nobody took them, and there's no room
+    drop put(s, count * 4i64, raw sixteen_bits(left));
+    drop put(s, count * 4i64 + 2i64, raw sixteen_bits(right));
+    s.count = count + 1i64;
+    pass NIL;
+};
+
+// Half an M-cycle.
+pub func:samples_tick = NIL(Samples->:s) never fails {
+    if (!s.wanted) { pass NIL; }
+    s.at = s.at +% STEP;
+    if (s.at < SAMPLE) { pass NIL; }
+    s.at = s.at -% SAMPLE;
+    pass raw finish(s);
+};

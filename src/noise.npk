@@ -1,0 +1,86 @@
+// Sound channel 4: noise, from a register that shifts and feeds itself.
+//
+// Each time it shifts, a bit comes in at the top that says whether the two at the bottom were
+// alike, and the one that's then at the bottom makes the channel loud or silent. That goes
+// round after 32,767 bits, which sounds like a hiss, or after 127, which is almost a note.
+//
+// Two counters make the speed. The first divides the clock by 1, or by 2 to 14, and the
+// second counts what comes out: the register shifts when the bit of it that NR43 names rises.
+// It has 14 bits, so a register that asks for the 15th or 16th never shifts.
+//
+// Written from the Pan Docs ("Audio Registers", "Audio details"). The two counters are how
+// the speeds given there come about. How soon after a trigger it starts to shift was measured
+// on a Game Boy Color, by SameSuite's `channel_4_delay` and `channel_4_lfsr_restart`: nothing
+// can see that on a DMG.
+
+mod:noise;
+
+use "./channel.npk".*;
+
+pub struct:Noise = {
+    bool:playing;
+    Length:length;
+    Envelope:envelope;
+    uint8:speed;                        // NR43
+    uint16:bits;                        // the register that shifts
+    uint8:left;                         // M-cycles until the second counter goes up
+    uint16:count;                       // the second counter
+};
+
+pub func:noise_new = Noise() never fails {
+    pass Noise{
+        playing: false, length: raw length_new(64i64), envelope: raw envelope_new(),
+        speed: 0u8, bits: 0u16, left: 1u8, count: 0u16
+    };
+};
+
+// What it gives its converter, 0 to 15.
+pub func:noise_level = uint8(Noise->:n) never fails {
+    pass is (n.playing && (n.bits & 1u16) != 0u16) : n.envelope.volume : 0u8;
+};
+
+func:divided = uint8(Noise->:n) never fails {
+    uint8:by = n.speed & 7u8;
+    pass is (by == 0u8) : 1u8 : by << 1u8;
+};
+
+func:shift = NIL(Noise->:n) never fails {
+    uint16:alike = ~(n.bits ^ (n.bits >> 1u16)) & 1u16;
+    n.bits = (n.bits >> 1u16) | (alike << 14u16);
+    if ((n.speed & 8u8) != 0u8) { n.bits = (n.bits & 7FBFhexu16) | (alike << 6u16); }
+    pass NIL;
+};
+
+// One M-cycle. True when the level may have changed.
+pub func:noise_tick = bool(Noise->:n) never fails {
+    if (!n.playing) { pass false; }
+    n.left = n.left -% 1u8;
+    if (n.left != 0u8) { pass false; }
+    n.left = raw divided(n);
+    uint16:before = n.count;
+    n.count = (before +% 1u16) & 3FFFhexu16;
+    uint8:watched = n.speed >> 4u8;
+    if (((~before & n.count) >> (watched => uint16) & 1u16) == 0u16) { pass false; }
+    drop shift(n);
+    pass true;
+};
+
+// --- its registers ---------------------------------------------------------------------------
+
+pub func:noise_envelope_write = NIL(Noise->:n, uint8:v) never fails {
+    drop envelope_write(@n.envelope, v, n.playing);
+    if (!(raw envelope_powered(@n.envelope))) { n.playing = false; }
+    pass NIL;
+};
+
+// NR44.
+pub func:noise_control_write = NIL(Noise->:n, uint8:v, bool:between, bool:soon) never fails {
+    if (raw length_control(@n.length, v, between)) { n.playing = false; }
+    if ((v & TRIGGER) == 0u8) { pass NIL; }
+    n.playing = raw envelope_powered(@n.envelope);
+    drop envelope_trigger(@n.envelope, soon);
+    n.bits = 0u16;
+    // The second counter goes on from where it is.
+    n.left = raw divided(n) +% 2u8;
+    pass NIL;
+};

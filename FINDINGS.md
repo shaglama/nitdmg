@@ -56,7 +56,7 @@ Compiling `tests/cpu/sst.npk` from this repository's root reports errors at `sst
 
 ## What a program has to go to the kernel for
 
-This isn't a fault, only a list, for whoever plans the library. A program with a window and a save needed `sys` for a local socket, for waiting on two descriptors until a time (outside an `async` function), for `fsync`, for a plain `rename`, for `flock`, for the time of day, and for hearing of Ctrl-C and SIGTERM. Of these only `rename` has a word in `lib/`. `write_file` puts a file in place but can't promise that it's on the disk, which a save needs. All nine calls are in [run/linux.npk](run/linux.npk), and Nitpick checks nothing in them but that their result is looked at.
+This isn't a fault, only a list, for whoever plans the library. A program with a window and a save needed `sys` for a local socket, for waiting on two descriptors until a time (outside an `async` function), for `fsync`, for a plain `rename`, for `flock`, for the time of day, and for hearing of Ctrl-C and SIGTERM. Of these only `rename` has a word in `lib/`. `write_file` puts a file in place but can't promise that it's on the disk, which a save needs. The sound needed no more than these. All nine calls are in [run/linux.npk](run/linux.npk), and Nitpick checks nothing in them but that their result is looked at.
 
 ## What fitted well
 
@@ -74,3 +74,6 @@ This isn't a fault, only a list, for whoever plans the library. A program with a
 - `OwnedFd` closes itself. A connection that fails halfway, or a save that can't be written, leaves no descriptor open, and nothing in the code says so.
 - An error is a name, and `why` it happened is a `pick`. The kernel's own numbers come through as `NotFound`, `Exists` and `WouldBlock`.
 - A loop must say why it ends, or that it doesn't. Of the player's loops the ones that wait are marked `unbounded`, and reading down that list was a good check of what could hang.
+- The four sound channels are structs of small numbers, and `limit` on the length, the period and the place in the wave was enough for Z3 to show that no check in them can fire.
+- `buffer`, `read` and `write` were all that another program's protocol took, with every number that comes from it read through a checked index. A server that answers with noise was tried, and nothing in the player minds.
+- Whole numbers throughout. The sound is worked out without a float, and the same run writes the same file at `-O0` and `-O2`.

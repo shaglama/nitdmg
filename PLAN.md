@@ -10,7 +10,7 @@ The DMG first, and headless until the core passed its tests, which it did with p
 | 4 | Graphics (PPU) | modes and their timing, background, window and sprites, STAT and LY, rendering to a framebuffer, and OAM corruption | the 33 test ROMs that parts 2 and 3 left waiting for a screen, Blargg's `oam_bug`, rtc3test, [dmg-acid2](https://github.com/mattcurrie/dmg-acid2) and the Mealybug Tearoom tests, comparing frames with reference images |
 | 5 | Runner and harness | a headless command line, per-instruction trace logs, the scripts that fetch the test ROMs at pinned versions and run every gate. These came with parts 2 and 3; scripted buttons, pictures of a frame and comparing them came with part 4 | the gates above, run in one command |
 | 6a | Window and saves | a program to play in on Linux: a window, the keyboard, a Game Boy's speed, and what a cartridge's battery keeps | on a virtual display with nobody there: the picture in the window compared with the frame, every key, the speed, and saves cut off at each step |
-| 6b | Sound | the APU, and playing it | mooneye's `boot_hwio`, Blargg's `dmg_sound`, and more to be set |
+| 6b | Sound | the APU: four channels, the sequencer, the mixer, the registers FF10-FF3F. And playing it, in step with the picture | mooneye's `boot_hwio`, Blargg's `dmg_sound`, gambatte's sound tests that were run on a DMG, and what's heard compared sample for sample with what was made |
 | 7 | Our own ROMs | in [roms/](roms/), one so far. A small original program or game for the DMG from each team member who wants to make one, so nitdmg has something of its own to run and ship with | each runs the same on nitdmg as on an established emulator |
 
 Part 1 needs nothing else, so it comes first. Part 5's harness grows along with each part.
@@ -98,7 +98,7 @@ Nothing that can be judged without a screen is known to fail.
 | Blargg's `oam_bug` | passes, all eight of its tests |
 | rtc3test: the MBC3's clock, with buttons pressed by script | all three of its sets pass, and every time it measures is exact |
 | Every ROM from parts 2 and 3, again | 65 of 65, and the 7 for other models still fail |
-| mooneye's `boot_hwio` | **waits for part 6b**: it reads the sound's registers |
+| mooneye's `boot_hwio` | **waits for part 6b**: it reads the sound's registers. It passes since then |
 | Part 1's gate, again | 500,000 of 500,000 |
 | Our own tests | 65 of 65 of the CPU, 142 of 142 of the machine |
 | Run-time checks in `src/` that Z3 proves can't fire | 187 of 187 it can be asked about. 30 more, on an index into a `buffer`, stay in |
@@ -130,7 +130,7 @@ Nothing that can be judged without sound is known to fail.
 - **SCX written in the first dots of a line,** beyond what the Mealybug tests do.
 - **The first line after the LCD goes on:** that it finds no objects.
 - **The small ® left in VRAM by the boot ROM.** Its shape was taken from the Mealybug tests' pictures, some of which show it. The logo beside it comes from the cartridge's own header.
-- **The dot at which a program starts.** We start on dot 400 of line 153. `boot_hwio` will judge it, once the sound's registers are there: with stand-ins for them it passes from dot 280 to dot 440.
+- **The dot at which a program starts.** We start on dot 400 of line 153. `boot_hwio` passes from dot 280 to dot 440, so it can't say which.
 - **From parts 2 and 3:** the MBC5's RAM switch, what the CPU sees on a bus that OAM DMA has taken, the joypad's interrupt, STOP, and an external serial clock. The MBC3's clock is off this list, thanks to rtc3test.
 
 **What the next parts find here.** `ppu.video.screen` holds the finished frame, a byte a pixel from 0, the lightest, to 3, and `ppu.frames` counts the VBlanks. `machine_hold` takes the buttons. The sound's registers, FF10-FF3F, fall through to "nothing there" in `registers_read` and `registers_write`, and `tick` is where the sound moves on. `mode` in `src/ppu.npk` is what STAT says, which isn't always what the PPU is doing.
@@ -159,9 +159,50 @@ Nothing that can be judged without sound is known to fail.
 
 **What only a person at a desktop can judge:**
 
-- **A real display.** Everything here ran on Xvfb, a display in memory, some of it with the window manager openbox. A real graphics card, a compositor, and a Wayland desktop's Xwayland haven't been tried.
+- **A real display.** Everything here ran on Xvfb, a display in memory, some of it with the window manager openbox. Since then Carbon Core has been played in the window on a real desktop, and it worked. That's one desktop, and a Wayland one's Xwayland may be another matter.
 - **How it feels:** the time from a key to the screen, and whether motion is smooth. A Game Boy makes 59.73 frames a second and most screens show 60, so about every four seconds a frame is shown twice.
 - **A power cut.** The save is on the disk before it takes the old one's place, by the kernel's word. No test here pulls the plug.
 - **Other keyboards.** The keys go by their symbols, so on a German keyboard B is where the Z is, in the top row.
 
-**What sound will find.** `run/pace.npk` says when a frame is due, and `play` in `run/play.npk` asks it once a frame. With sound, the sound card's clock takes that place. `tick` in `src/machine.npk` is where the sound's own registers move on.
+### Part 6b, sound: done, 2026-12-24
+
+| Gate | Result |
+|---|---|
+| Blargg's `dmg_sound` | passes, all twelve of its tests |
+| mooneye's `boot_hwio` | passes: every register a program finds at its start is right, the sound's among them |
+| gambatte's hardware tests of the sound, all those that were run on a DMG | 142 of 142 |
+| Every test ROM from before, again | the same as in part 4 |
+| What a sound server gets while a game is played, against what `nitdmg --sound` writes of the same run | the very same samples, with none missing or added, for as long as we listened |
+| The same with a card whose clock is 4 in 1,000 too fast, and one 4 in 1,000 too slow | the same, it never runs dry, and there's never more than 100 ms in hand |
+| A server that isn't there, refuses us, answers with noise, ends the call at once, says nothing, stammers, dies, hangs, hangs and wakes again, or moves to another card, a pause, and a computer that stops for a moment | the game keeps its time in every case, and the sound comes back in step |
+| Carbon Core's music and effects, against SameBoy | the same notes, pitches, volumes and lengths at the same times: see below |
+| Our own tests of what's heard: pitch, shape, volume, noise, the mixer, the samples and the pace | 137 of 137 |
+| Run-time checks that Z3 proves can't fire: `src/`, and the player's keyboard, pace and system calls | 365 of 365 it can be asked about. 34 more, on an index into a `buffer`, stay in |
+| Deliberate faults the tests catch | 423 of 423: 109 in the sound, 84 of them in the chip and 25 in the player, and the 314 from before |
+| Speed | the whole player still takes about 7% of one core of the same Xeon. With no window, 12 to 16 times a Game Boy from run to run |
+
+The new ROMs are Blargg's at the commit we had, and 142 from `pokemon-speedrunning/gambatte-core` at `5a41a68c`, built by the assembler that comes with them. The results are the same at `-O0` and `-O2`. No test that's for a DMG is known to fail.
+
+**Which way to the speakers.** PulseAudio's own protocol, over its socket, written in Nitpick like the window's. PipeWire answers to the same one, so that reaches nearly every Linux desktop with nothing to install, and lets other programs play beside the game. The other choice was ALSA, the kernel's own interface. On a desktop the sound server usually holds the card, so that would often have found it taken, and it takes `ioctl` calls with large structures that Nitpick can't check. This took no system call that the window didn't have already.
+
+**In step.** The samples of a frame are sent as soon as it's made, and some 25 to 45 ms are in hand on their way to the card, which adds its own few. The server says how fast it uses them up. If that isn't quite how fast we make them, each frame is made to wait a little longer or less, by 1 in 200 at the most, and the sound itself is never stretched. When it runs dry all the same, 8 ms more are kept from then on.
+
+**What the tests found wrong.** Beside the first drafts' ordinary mistakes, two things that no test for a DMG had noticed, and the comparison with SameBoy did. Channel 1, when its slide goes out of range, ended a few M-cycles early: the hardware takes one more for each place that it shifts, which SameSuite's tests show. And channel 3, started again, plays the high half of the last byte it read and not its last sample, which the Pan Docs say in so many words.
+
+**A check against another emulator.** Carbon Core was played by script for 1,200 frames, 20 seconds, in each of three runs, here and on SameBoy 1.0.5, and each channel's level was compared in every half M-cycle, 2 million a second. Channel 2 is the same throughout, but for changes of volume that land half an M-cycle apart, and so is channel 3 in two of the runs. In the third, the game's hardware test starts it again at the very moment when it reads a byte, which spoils the first bytes of the wave RAM on a DMG. Here that goes as the Pan Docs say, and in SameBoy one of those bytes comes out as another. Channel 1 plays the same pitches at the same volumes, and at the same times. After a sound effect has ended by itself its next note starts at another of the wave's eight steps than on SameBoy, where the steps go on under a channel that's silent. Here they stand still, and no document or test that we know of says which is right. Noise starts up to one shift of its register earlier or later there, a thousandth of a second at the most in this game, and goes the same way from then on. The whole sound has the same balance from low to high, to 0.2 dB below 6 kHz. As before, SameBoy was used for this comparison alone, and nothing is written from its source.
+
+**A second opinion on timing.** [SameSuite](https://github.com/LIJI32/SameSuite) measures the channels to the M-cycle, on a Game Boy Color, which lets a program read their levels. Its two tests that work on a DMG pass. 38 more, those that do without a Game Boy Color's double speed, were run once, outside the gates, on a copy with those two registers added. 26 pass: those for the start, restart, stop, period and slide of the squares, the wave RAM's, and most of the noise's. The rest measure what differs between the two machines, or between one chip and the next, and we left them alone.
+
+**What's not judged by any test from outside:**
+
+- **NRx2 written while a channel plays.** The volume then moves in a way that differs from one Game Boy to the next. We do what the Pan Docs give for the steadiest, and only going up with a pace of 0 is sure.
+- **The wave's steps after a channel has ended by itself,** as above.
+- **When noise begins,** to a shift or so.
+- **How the sound is rounded off.** The hardware's capacitors are here, by the Pan Docs' figure. A real Game Boy's amplifier, speaker and hiss aren't.
+- **VIN,** the sound that a cartridge could make. No game we know of has any.
+
+**What only a person can judge:**
+
+- **How it sounds** on a real card and real speakers. Everything here was written down and compared, and nobody has listened yet.
+- **How close the sound is to the picture.** By the figures it's some 40 ms behind, and a wireless headset adds far more of its own.
+- **A slow or busy computer.** The sound breaks off for a moment when a frame comes more than some 20 ms late.

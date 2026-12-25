@@ -1,0 +1,74 @@
+// The sound of a run as a WAV file: 48,000 samples a second, left and right, 16 bits each.
+//
+// How long it is stands at its beginning and is known only at the end. So the file starts
+// with a place for that, and `wav_end` opens it again and fills it in.
+//
+// From the description of the format in Microsoft's "Multimedia Programming Interface and
+// Data Specifications 1.0".
+
+mod:wav;
+
+use "../src/samples.npk".*;
+
+fixed int64:HEAD = 44i64;
+
+pub struct:Wav = {
+    string:path;
+    OwnedFd:file;
+    int64:size;                 // of the samples, in bytes
+};
+
+func:opened = OwnedFd(string:path, oflags:how) {
+    fmode:mode = ((S_IRUSR | S_IWUSR) | S_IRGRP) | S_IROTH;
+    pass own_fd(relay open(relay to_cstring(path), ((how | O_CLOEXEC) => int32) => int64, (mode => int32) => int64));
+};
+
+func:write_all = NIL(OwnedFd->:file, fixed uint8[]:bytes) {
+    int64:sent = 0i64;
+    while (sent < bytes.len) unbounded {            // until it's all written, or can't be
+        fixed uint8[]:rest = bytes[sent...bytes.len];
+        Result<int64>:n = write(file.value, rest.ptr, rest.len);
+        if (!n.is_error) { sent = sent + n.value; }
+        else if (n.err != Interrupted) { fail n.err; }
+    }
+    pass NIL;
+};
+
+func:head = uint8[44](int64:size) never fails {
+    uint8[44]:h = [];
+    string:names = "RIFF    WAVEfmt                     data    ";
+    for (int64:i in 0i64...HEAD) { h[i] = names.ptr[i]; }
+    int64[11]:numbers = [0i64, size + 36i64, 0i64, 0i64, 16i64,
+        1i64 | (2i64 << 16i64),                     // plain samples, two of them side by side
+        RATE, RATE * 4i64,                          // a second, in samples and in bytes
+        4i64 | (16i64 << 16i64),                    // the two, in bytes, and one, in bits
+        0i64, size];
+    for (int64:n in 0i64..10i64) {
+        if (n == 0i64 || n == 2i64 || n == 3i64 || n == 9i64) { continue; }     // these are names
+        for (int64:i in 0i64..3i64) { h[n * 4i64 + i] = ((numbers[n] >> (8i64 * i)) & 0FFhexi64) =>! uint8; }
+    }
+    pass h;
+};
+
+pub func:wav_begin = Wav(string:path) {
+    OwnedFd:file = relay opened(path, (O_WRONLY | O_CREAT) | O_TRUNC);
+    uint8[44]:h = raw head(0i64);
+    relay write_all(@file, h[0i64...HEAD]);
+    pass Wav{ path: path + "", file: move(file), size: 0i64 };
+};
+
+// Takes the samples that have been made since the last time.
+pub func:wav_take = NIL(Wav->:w, Samples->:s) {
+    int64:n = s.count * 4i64;
+    if (n == 0i64) { pass NIL; }
+    relay write_all(@w.file, s.bytes[0i64...n]);
+    w.size = w.size + n;
+    s.count = 0i64;
+    pass NIL;
+};
+
+pub func:wav_end = NIL(Wav->:w) {
+    OwnedFd:again = relay opened(w.path, O_WRONLY);
+    uint8[44]:h = raw head(w.size);
+    pass relay write_all(@again, h[0i64...HEAD]);
+};

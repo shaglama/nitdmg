@@ -1,0 +1,160 @@
+// Sound channels 1 and 2: a square wave, high for an eighth, a quarter, a half or three
+// quarters of the time. Channel 1 can also slide its pitch up or down by itself.
+//
+// A wave has eight steps, and a step lasts 2048 less the PERIOD in M-cycles. Nothing but
+// switching the sound off takes the channel back to the first step: a trigger only starts
+// the step it's on again.
+//
+// Written from the Pan Docs ("Audio Registers", "Audio details"). How long the first step
+// after a trigger lasts comes from gambatte's hardware tests, which listen for it.
+
+mod:square;
+
+use "./channel.npk".*;
+
+Rules<uint16>:Period = { $ <= 2047u16 };
+Rules<uint8>:Eighth = { $ <= 7u8 };
+
+pub struct:Square = {
+    bool:playing;
+    Length:length;
+    Envelope:envelope;
+    uint8:duty;                         // NRx1's top two bits
+    limit<Period> uint16:period;        // NRx3 and NRx4's low three bits
+    int64:left;                         // M-cycles until the next step
+    limit<Eighth> uint8:at;             // the step it's on
+    bool:high;                          // the wave, on this step
+    bool:stepped;                       // which began in the M-cycle that just passed
+
+    // the slide, which only channel 1 has
+    uint8:slide;                        // NR10
+    limit<Period> uint16:slid;          // the period that it works on
+    uint8:wait;                         // steps of the sequencer until it moves
+    bool:slides;
+    bool:fell;                          // it has worked out a lower pitch since the trigger
+    uint8:ends;                         // M-cycles until it takes the channel out of range, or 0
+};
+
+pub func:square_new = Square() never fails {
+    pass Square{
+        playing: false, length: raw length_new(64i64), envelope: raw envelope_new(), duty: 0u8,
+        period: 0u16, left: 0i64, at: 0u8, high: false, stepped: false,
+        slide: 0u8, slid: 0u16, wait: 8u8, slides: false, fell: false, ends: 0u8
+    };
+};
+
+// Is the wave high on this step? The steps of the four duties, from the last to the first.
+func:pattern = bool(uint8:duty, limit<Eighth> uint8:at) never fails {
+    uint8:steps = pick (duty & 3u8) {
+        (0u8) { give 80hexu8; },
+        (1u8) { give 81hexu8; },
+        (2u8) { give 0E1hexu8; },
+        (*)   { give 7Ehexu8; }
+    };
+    pass ((steps >> at) & 1u8) != 0u8;
+};
+
+// What it gives its converter, 0 to 15.
+pub func:square_level = uint8(Square->:s) never fails {
+    pass is (s.playing && s.high) : s.envelope.volume : 0u8;
+};
+
+func:step_length = int64(Square->:s) never fails { pass 2048i64 - (s.period => int64); };
+
+// One M-cycle. True when the level may have changed.
+pub func:square_tick = bool(Square->:s) never fails {
+    s.stepped = false;
+    if (!s.playing) { pass false; }
+    if (s.ends != 0u8) {
+        s.ends = s.ends -% 1u8;
+        if (s.ends == 0u8) { s.playing = false; pass true; }
+    }
+    s.left = s.left -% 1i64;
+    if (s.left > 0i64) { pass false; }
+    s.left = raw step_length(s);
+    s.at = (s.at +% 1u8) & 7u8;
+    s.high = raw pattern(s.duty, s.at);
+    s.stepped = true;
+    pass true;
+};
+
+// --- the slide -------------------------------------------------------------------------------
+
+// The period it would go to. Past 2047 there's none, and the channel ends. It ends as many
+// M-cycles later as the shift has places, and two more: the hardware shifts one place at a time.
+func:next_period = uint16(Square->:s) never fails {
+    uint16:change = s.slid >> ((s.slide & 7u8) => uint16);
+    if ((s.slide & 8u8) == 0u8) {
+        pass s.slid + change;
+    }
+    s.fell = true;
+    pass s.slid -% change;
+};
+
+func:slide_pace = uint8(Square->:s) never fails {
+    uint8:pace = (s.slide >> 4u8) & 7u8;
+    pass is (pace == 0u8) : 8u8 : pace;
+};
+
+// One of the sequencer's steps for it, 128 a second.
+pub func:square_slide_step = NIL(Square->:s) never fails {
+    s.wait = s.wait -% 1u8;
+    if (s.wait != 0u8) { pass NIL; }
+    s.wait = raw slide_pace(s);
+    if (!s.slides || (s.slide & 70hexu8) == 0u8) { pass NIL; }
+    uint16:next = raw next_period(s);
+    if (next > 2047u16) { s.period = next & 2047u16; s.ends = (s.slide & 7u8) +% 2u8; pass NIL; }
+    if ((s.slide & 7u8) == 0u8) { pass NIL; }
+    s.slid = next;
+    s.period = next;
+    if (raw next_period(s) > 2047u16) { s.ends = (s.slide & 7u8) +% 2u8; }         // the one after counts too
+    pass NIL;
+};
+
+// NR10. Once a downward slide has been worked out, turning it upward ends the channel.
+pub func:square_slide_write = NIL(Square->:s, uint8:v) never fails {
+    if (s.fell && (v & 8u8) == 0u8) { s.playing = false; }
+    if ((v & 70hexu8) == 0u8) { s.ends = 0u8; }
+    s.slide = v & 7Fhexu8;
+    pass NIL;
+};
+
+func:slide_trigger = NIL(Square->:s, bool:late) never fails {
+    s.slid = s.period;
+    s.wait = raw slide_pace(s) +% (is (late) : 1u8 : 0u8);
+    s.slides = (s.slide & 77hexu8) != 0u8;
+    s.fell = false;
+    s.ends = is ((s.slide & 7u8) != 0u8 && raw next_period(s) > 2047u16) : (s.slide & 7u8) +% 2u8 : 0u8;
+    pass NIL;
+};
+
+// --- its registers ---------------------------------------------------------------------------
+
+pub func:square_length_write = NIL(Square->:s, uint8:v) never fails {
+    s.duty = v >> 6u8;
+    // It counts from the next of the eight on, or for the one that began in this M-cycle.
+    if (s.stepped) { s.high = raw pattern(s.duty, s.at); }
+    pass raw length_load(@s.length, v);
+};
+
+pub func:square_envelope_write = NIL(Square->:s, uint8:v) never fails {
+    drop envelope_write(@s.envelope, v, s.playing);
+    if (!(raw envelope_powered(@s.envelope))) { s.playing = false; }
+    pass NIL;
+};
+
+pub func:square_period_write = NIL(Square->:s, uint8:v) never fails {
+    s.period = (s.period & 700hexu16) | (v => uint16);
+    pass NIL;
+};
+
+// NRx4. `between` and `soon` are as channel.npk has them.
+pub func:square_control_write = NIL(Square->:s, uint8:v, bool:between, bool:soon, bool:late) never fails {
+    s.period = (s.period & 0FFhexu16) | (((v & 7u8) => uint16) << 8u16);
+    if (raw length_control(@s.length, v, between)) { s.playing = false; }
+    if ((v & TRIGGER) == 0u8) { pass NIL; }
+    s.left = raw step_length(s) +% (is (s.playing) : 1i64 : 2i64);
+    s.playing = raw envelope_powered(@s.envelope);
+    drop envelope_trigger(@s.envelope, soon);
+    pass raw slide_trigger(s, late);
+};

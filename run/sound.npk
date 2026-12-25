@@ -1,0 +1,186 @@
+// The game's sound, on its way to the sound card, and what the card says about time.
+//
+// THE CARD HAS A CLOCK OF ITS OWN, a little fast or slow by this computer's, and it's heard
+// when it runs dry. The samples of a frame are sent as soon as the frame is made, and so the
+// server always has some in hand: `target` of them just after they've come, and a frame's
+// fewer just before the next. If there come to be more, the card is slower than we are and
+// the game waits a little longer for each frame; if fewer, a little less. So nothing adds
+// up, neither a delay nor a shortage, and the sound itself is never bent: every sample is
+// played, at the card's own pace. The most it changes the game's speed by is one part in 200,
+// and with a real card it's nearer to one in 10,000.
+//
+// WHEN THE CARD RUNS DRY all the same, since the computer was busy, silence is put in front to
+// have `target` again, and from then on it's a little more. With no server, or none that
+// answers, the game plays by this computer's clock and looks for one every other second.
+
+mod:sound;
+
+use "../src/apu.npk".*;
+use "../src/samples.npk".*;
+use "./pulse.npk".*;
+
+fixed int64:FEWEST = 1520i64;           // samples in hand, besides what the card takes at once: 32 ms
+fixed int64:MOST_IN_HAND = 4400i64;     // and at most, when it has run dry again and again: 92 ms
+fixed int64:MORE = 400i64;              // more, each time
+fixed int64:TOO_MANY = 2400i64;         // over the target, for so many frames: the card has stopped taking them.
+fixed int64:CROWDED = 10i64;            // When the user chooses another card, one frame can look like that.
+
+fixed int64:RISE = 256i64;              // samples to go from silent to loud: 5 ms
+fixed int64:AGAIN = 2000000000i64;      // nanoseconds until it looks for a server again
+
+fixed int64:LARGEST_TRIM = 9765i64;     // nanoseconds in STEP_TIME of pace.npk: one part in 200
+fixed int64:SMOOTH = 32i64;             // frames, about, that the level is averaged over
+
+pub struct:Sound = {
+    Pulse:pulse;
+    bool:heard;                 // there was a server, once
+    int64:again;                // when to look for one, on the monotonic clock
+    bool:flowing;               // samples are on their way
+    bool:rested;                // it runs dry because we stopped, and not since we're late
+
+    int64:target;
+    int64:sway;                 // how far the level is from it, smoothed, in 256ths
+    int64:steady;               // how much slower than ours the card's clock seems to be, as a trim, in 1024ths
+    int64:trim;                 // what `pace_trim` is to have
+    int64:crowded;              // frames for which there have been too many
+    int64:gain;                 // up to RISE
+    int64:left;                 // the last sample
+    int64:right;
+
+    int64:least;                // the fewest in hand just before more came
+    int64:breaks;               // times it ran dry
+    int64:skipped;              // frames that weren't sent: there were too many
+};
+
+pub func:sound_new = Sound() never fails {
+    pass Sound{
+        pulse: raw pulse_new(), heard: false, again: 0i64, flowing: false, rested: true,
+        target: 0i64, sway: 0i64, steady: 0i64, trim: 0i64, crowded: 0i64, gain: 0i64, left: 0i64, right: 0i64,
+        least: FULL, breaks: 0i64, skipped: 0i64
+    };
+};
+
+// What's to be added to the time of a step when the level is so far from the target. A
+// distance of 480 samples, 10 ms, changes the pace by a 400th, which makes up for it in some
+// four seconds.
+pub func:trim_for = int64(int64:distance) pure never fails {
+    if (distance > 960i64) { pass LARGEST_TRIM; }
+    if (distance < -960i64) { pass -LARGEST_TRIM; }
+    pass (distance * 1953125i64) / 192000i64;
+};
+
+func:within = int64(int64:v, int64:most) pure never fails {
+    if (v > most) { pass most; }
+    int64:least = 0i64 - most;
+    pass is (v < least) : least : v;
+};
+
+// After a frame, and that alone would leave the level off the target for as long as the two
+// clocks differ. So a distance that stays is slowly added up besides: in some sixteen seconds
+// that takes over, and the level is back. While the trim is as large as can be, it isn't the
+// clocks: there has been a hitch, and it will pass.
+func:steer = NIL(Sound->:s, int64:distance) never fails {
+    s.sway = s.sway + (distance * 256i64 - s.sway) / SMOOTH;
+    int64:trim = raw trim_for(s.sway / 256i64) + s.steady / 1024i64;
+    s.trim = raw within(trim, LARGEST_TRIM);
+    if (s.trim == trim) { s.steady = s.steady + s.sway * 11i64 / 256i64; }
+    pass NIL;
+};
+
+func:sample_at = int64(Samples->:from, int64:at) never fails {
+    int64:v = (from.bytes[at] => int64) | ((from.bytes[at +% 1i64] => int64) << 8i64);
+    pass is (v >= 32768i64) : v - 65536i64 : v;
+};
+
+func:put_silence = NIL(Sound->:s, int64:samples) never fails {
+    if (!(raw pulse_begin(@s.pulse, samples))) { pass NIL; }
+    for (int64:i in 0i64...samples) { drop pulse_put(@s.pulse, 0i64, 0i64); }
+    pass raw pulse_end(@s.pulse);
+};
+
+func:put_samples = NIL(Sound->:s, Samples->:from) never fails {
+    if (!(raw pulse_begin(@s.pulse, from.count))) { pass NIL; }
+    for (int64:i in 0i64...from.count) {
+        s.left = raw sample_at(from, i * SAMPLE);
+        s.right = raw sample_at(from, i * SAMPLE + 2i64);
+        if (s.gain < RISE) {
+            s.left = s.left * s.gain / RISE;
+            s.right = s.right * s.gain / RISE;
+            s.gain = s.gain + 1i64;
+        }
+        drop pulse_put(@s.pulse, s.left, s.right);
+    }
+    pass raw pulse_end(@s.pulse);
+};
+
+// The game stops for a while. The last sample dies away, which a sudden end would make a click.
+pub func:sound_rest = NIL(Sound->:s) never fails {
+    if (!s.flowing || s.rested) { pass NIL; }
+    s.rested = true;
+    s.gain = 0i64;
+    if (!(raw pulse_begin(@s.pulse, RISE))) { pass NIL; }
+    for (int64:i in 0i64...RISE) {
+        int64:part = RISE - 1i64 - i;
+        drop pulse_put(@s.pulse, s.left * part / RISE, s.right * part / RISE);
+    }
+    pass raw pulse_end(@s.pulse);
+};
+
+func:look_for_server = NIL(Sound->:s, Samples->:from) never fails {
+    from.wanted = false;
+    s.flowing = false;
+    s.trim = 0i64;
+    if (mono_now() -% s.again < 0i64 && s.again != 0i64) { pass NIL; }
+    s.again = mono_now() +% AGAIN;
+    Result<NIL>:opened = pulse_open(@s.pulse);
+    if (opened.is_error) { drop pulse_close(@s.pulse); }
+    pass NIL;
+};
+
+// Sends what the last frame made, and works out the pace. True when the card ran dry and has
+// been given silence, so that the time until the next frame counts from now. `cycles` is how
+// many M-cycles the machine has made.
+pub func:sound_frame = bool(Sound->:s, Apu->:apu, int64:cycles) never fails {
+    Samples->:from = @apu.samples;
+    if (s.pulse.step == Step.Closed) { drop look_for_server(s, from); pass false; }
+    drop pulse_look(@s.pulse, FEWEST);
+    if (s.pulse.step != Step.Open) { pass false; }
+    if (!s.flowing) {                               // from the next frame on
+        s.heard = true;
+        s.flowing = true;
+        s.rested = true;
+        s.target = FEWEST + s.pulse.portion / SAMPLE;
+        if (s.target > MOST_IN_HAND) { s.target = MOST_IN_HAND; }
+        drop apu_listen(apu, cycles);
+        pass false;
+    }
+
+    int64:level = raw pulse_level(@s.pulse);
+    bool:broke = s.pulse.dry || level <= 0i64;
+    if (broke) {
+        if (!s.rested) {
+            s.breaks = s.breaks +% 1i64;
+            if (s.target < MOST_IN_HAND) { s.target = s.target + MORE; }
+        }
+        s.pulse.dry = false;
+        s.rested = false;
+        s.gain = 0i64;
+        s.sway = 0i64;
+        int64:missing = s.target - from.count - (is (level > 0i64) : level : 0i64);
+        if (missing > 0i64) { drop put_silence(s, missing); }
+    }
+    else if (level < s.least) { s.least = level; }
+
+    int64:over = (raw pulse_level(@s.pulse)) + from.count - s.target;
+    s.crowded = is (over > TOO_MANY) : s.crowded +% 1i64 : 0i64;
+    if (s.crowded > CROWDED) {
+        s.skipped = s.skipped +% 1i64;
+        s.gain = 0i64;
+        s.trim = 0i64;
+    } else {
+        drop put_samples(s, from);
+        if (s.crowded == 0i64) { drop steer(s, over); }
+    }
+    from.count = 0i64;
+    pass broke;
+};

@@ -1,0 +1,115 @@
+// Sound channel 3: 32 samples of four bits, played over and over from the wave RAM.
+//
+// It goes to the next sample every 2048 less the PERIOD, in half M-cycles, reads the byte that
+// holds it and keeps that byte. A trigger goes back to the first sample but reads nothing, so
+// what's heard first is the first half of the last byte from before, and then the second sample.
+//
+// THE CPU HAS THE WAVE RAM TO ITSELF ONLY WHILE THE CHANNEL IS SILENT. On a DMG that's
+// playing, it gets there just when the channel is reading, and then to the byte that the
+// channel reads. A trigger at that moment even spoils the first bytes.
+//
+// Written from the Pan Docs ("Audio Registers", "Audio details") and what Blargg's
+// `dmg_sound` 9, 10 and 12 and gambatte's hardware tests measure.
+
+mod:wave;
+
+use "./channel.npk".*;
+
+Rules<uint16>:Period = { $ <= 2047u16 };
+Rules<uint8>:Place = { $ <= 31u8 };
+
+pub struct:Wave = {
+    bool:playing;
+    bool:powered;                       // NR30's bit 7: its converter
+    Length:length;
+    uint8:loudness;                     // NR32's bits 5 and 6
+    limit<Period> uint16:period;        // NR33 and NR34's low three bits
+    int64:left;                         // half M-cycles until it reads the next sample
+    limit<Place> uint8:at;              // the sample it's on
+    uint8:pair;                         // the byte it read last: two samples
+    bool:reading;                       // it read one in the half M-cycle that just passed
+    uint8[16]:ram;
+};
+
+pub func:wave_new = Wave() never fails {
+    pass Wave{
+        playing: false, powered: false, length: raw length_new(256i64), loudness: 0u8,
+        period: 0u16, left: 0i64, at: 0u8, pair: 0u8, reading: false, ram: []
+    };
+};
+
+// What it gives its converter, 0 to 15: the sample, a half of it, a quarter, or nothing.
+pub func:wave_level = uint8(Wave->:w) never fails {
+    if (!w.playing || w.loudness == 0u8) { pass 0u8; }
+    uint8:sample = is ((w.at & 1u8) == 0u8) : w.pair >> 4u8 : w.pair & 0Fhexu8;
+    pass sample >> ((w.loudness -% 1u8) & 3u8);
+};
+
+func:step_length = int64(Wave->:w) never fails { pass 2048i64 - (w.period => int64); };
+
+// Half an M-cycle. True when the level may have changed.
+pub func:wave_tick = bool(Wave->:w) never fails {
+    w.reading = false;
+    if (!w.playing) { pass false; }
+    w.left = w.left -% 1i64;
+    if (w.left > 0i64) { pass false; }
+    w.left = raw step_length(w);
+    w.at = (w.at +% 1u8) & 31u8;
+    w.pair = w.ram[(w.at >> 1u8) => int64];
+    w.reading = true;
+    pass true;
+};
+
+// --- its registers ---------------------------------------------------------------------------
+
+// Which byte the CPU gets when it asks for this one, or NIL for none.
+func:reached = int64?(Wave->:w, uint8:n) never fails {
+    if (!w.playing) { pass (n & 0Fhexu8) => int64; }
+    if (w.reading) { pass (w.at >> 1u8) => int64; }
+    pass NIL;
+};
+
+pub func:wave_ram_read = uint8(Wave->:w, uint8:n) never fails {
+    int64?:at = raw reached(w, n);
+    if (at == NIL) { pass 0FFhexu8; }
+    pass w.ram[(at ?? 0i64) & 15i64];
+};
+
+pub func:wave_ram_write = NIL(Wave->:w, uint8:n, uint8:v) never fails {
+    int64?:at = raw reached(w, n);
+    if (at != NIL) { w.ram[(at ?? 0i64) & 15i64] = v; }
+    pass NIL;
+};
+
+pub func:wave_power_write = NIL(Wave->:w, uint8:v) never fails {
+    w.powered = (v & 80hexu8) != 0u8;
+    if (!w.powered) { w.playing = false; }
+    pass NIL;
+};
+
+pub func:wave_period_write = NIL(Wave->:w, uint8:v) never fails {
+    w.period = (w.period & 700hexu16) | (v => uint16);
+    pass NIL;
+};
+
+// A trigger as the channel is about to read a byte puts it in the first place, if it's one of
+// the first four. Of the other twelve, the four it's among replace the first four.
+func:spoil = NIL(Wave->:w) never fails {
+    int64:at = (((w.at +% 1u8) & 31u8) >> 1u8) => int64;
+    w.pair = w.ram[at];                 // it does read that byte
+    if (at < 4i64) { w.ram[0i64] = w.ram[at]; pass NIL; }
+    for (int64:i in 0i64..3i64) { w.ram[i] = w.ram[(at & 0Chexi64) + i]; }
+    pass NIL;
+};
+
+// NR34.
+pub func:wave_control_write = NIL(Wave->:w, uint8:v, bool:between) never fails {
+    w.period = (w.period & 0FFhexu16) | (((v & 7u8) => uint16) << 8u16);
+    if (raw length_control(@w.length, v, between)) { w.playing = false; }
+    if ((v & TRIGGER) == 0u8) { pass NIL; }
+    if (w.playing && w.left == 1i64) { drop spoil(w); }
+    w.playing = w.powered;
+    w.at = 0u8;
+    w.left = raw step_length(w) +% 3i64;
+    pass NIL;
+};

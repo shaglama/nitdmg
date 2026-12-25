@@ -1,0 +1,122 @@
+# Faults in the sound, one a line, as in tests/cpu/mutants.txt.
+#
+#   FILE :: what's there ==> what goes in its place
+#
+# --- lengths and envelopes
+src/channel.npk :: int64:gone = (v => int64) & (l.whole -% 1i64); ==> int64:gone = (v => int64) & 63i64;
+src/channel.npk ::     if (!l.counts || left <= 0i64) { pass false; } ==>     if (left <= 0i64) { pass false; }
+src/channel.npk :: if (between && !counted) ==> if (!counted)
+src/channel.npk :: if (between && !counted) ==> if (between)
+src/channel.npk ::         if (between) { discard(raw length_step(l)); } ==>         
+src/channel.npk :: (e.set & 0F8hexu8) != 0u8 ==> (e.set & 0F0hexu8) != 0u8
+src/channel.npk :: is ((set & 7u8) == 0u8) : 8u8 : set & 7u8 ==> set & 7u8
+src/channel.npk :: raw pace(e.set) +% (is (soon) : 1u8 : 0u8) ==> raw pace(e.set)
+src/channel.npk ::     if ((e.set & 7u8) == 0u8 || !e.moving) { pass NIL; } ==>     if (!e.moving) { pass NIL; }
+src/channel.npk :: (is (raw rises(e.set)) : 15u8 : 0u8) ==> (is (raw rises(e.set)) : 0u8 : 15u8)
+src/channel.npk :: is (raw rises(e.set)) : e.volume +% 1u8 : e.volume -% 1u8 ==> e.volume -% 1u8
+src/channel.npk :: { volume = volume +% 1u8; } ==> { }
+src/channel.npk ::         e.volume = volume & 0Fhexu8; ==>         
+# --- the squares and the slide
+src/square.npk :: (s.playing && s.high) ==> (s.high)
+src/square.npk :: 2048i64 - (s.period => int64) ==> 2047i64 - (s.period => int64)
+src/square.npk ::         (2u8) { give 0E1hexu8; }, ==>         (2u8) { give 0F1hexu8; },
+src/square.npk ::     if (s.stepped) { s.high = raw pattern(s.duty, s.at); } ==>     
+src/square.npk ::     if (s.stepped) { s.high = raw pattern(s.duty, s.at); } ==>     s.high = raw pattern(s.duty, s.at);
+src/square.npk :: (is (s.playing) : 1i64 : 2i64) ==> 2i64
+src/square.npk :: (is (s.playing) : 1i64 : 2i64) ==> 1i64
+src/square.npk ::     uint16:change = s.slid >> ==>     uint16:change = s.period >>
+src/square.npk ::     s.fell = true; ==>     
+src/square.npk ::     pass is (pace == 0u8) : 8u8 : pace; ==>     pass pace;
+src/square.npk ::     if ((s.slide & 7u8) == 0u8) { pass NIL; } ==>     
+src/square.npk ::     s.slid = next; ==>     
+src/square.npk ::     s.period = next; ==>     
+src/square.npk ::     if (raw next_period(s) > 2047u16) { s.ends = (s.slide & 7u8) +% 2u8; } ==>     
+src/square.npk ::     if (raw next_period(s) > 2047u16) { s.ends = (s.slide & 7u8) +% 2u8; } ==>     if (raw next_period(s) > 2047u16) { s.ends = 2u8; }
+src/square.npk ::     if (s.fell && (v & 8u8) == 0u8) { s.playing = false; } ==>     
+src/square.npk :: raw slide_pace(s) +% (is (late) : 1u8 : 0u8) ==> raw slide_pace(s)
+src/square.npk :: (s.slide & 77hexu8) != 0u8 ==> (s.slide & 70hexu8) != 0u8
+src/square.npk ::     s.fell = false; ==>     
+src/square.npk ::     s.ends = is ((s.slide & 7u8) != 0u8 && raw next_period(s) > 2047u16) ==>     s.ends = is (raw next_period(s) > 2047u16)
+src/square.npk ::     s.playing = raw envelope_powered(@s.envelope); ==>     s.playing = true;
+# --- the wave
+src/wave.npk :: (!w.playing || w.loudness == 0u8) ==> (!w.playing)
+src/wave.npk :: ((w.at & 1u8) == 0u8) : w.pair >> 4u8 ==> ((w.at & 1u8) == 1u8) : w.pair >> 4u8
+src/wave.npk ::     w.reading = true; ==>     
+src/wave.npk ::     if (!w.playing) { pass (n & 0Fhexu8) => int64; } ==>     
+src/wave.npk ::     if (w.playing && w.left == 1i64) { drop spoil(w); } ==>     
+src/wave.npk :: if (at < 4i64) { w.ram[0i64] ==> if (at < 5i64) { w.ram[0i64]
+src/wave.npk ::     w.at = 0u8; ==>     
+src/wave.npk :: raw step_length(w) +% 3i64 ==> raw step_length(w) +% 2i64
+src/wave.npk :: raw step_length(w) +% 3i64 ==> raw step_length(w) +% 5i64
+# --- noise
+src/noise.npk ::     pass is (by == 0u8) : 1u8 : by << 1u8; ==>     pass is (by == 0u8) : 2u8 : by << 1u8;
+src/noise.npk :: (alike << 14u16) ==> (alike << 13u16)
+src/noise.npk :: if ((n.speed & 8u8) != 0u8) ==> if ((n.speed & 8u8) == 0u8)
+src/noise.npk :: & 3FFFhexu16 ==> & 1FFFhexu16
+src/noise.npk ::     n.bits = 0u16; ==>     
+src/noise.npk :: n.playing && (n.bits & 1u16) != 0u16 ==> n.playing
+# --- the sequencer, the mixer and the registers
+src/apu.npk ::     a.one.at = 2u8; ==>     a.one.at = 1u8;
+src/apu.npk ::     a.one.left = 7i64; ==>     a.one.left = 8i64;
+src/apu.npk :: 15i64 -% 2i64 *% ==> 15i64 -% 1i64 *%
+src/apu.npk :: (10hexu8 << i) ==> (8u8 << i)
+src/apu.npk :: ((a.volume >> 4u8) & 7u8) ==> (a.volume & 7u8)
+src/apu.npk ::     right = right *% ((a.volume & 7u8) => int64) +% right; ==>     right = right *% ((a.volume & 7u8) => int64);
+src/apu.npk ::     if (a.idle) { a.idle = false; pass NIL; } ==>     
+src/apu.npk :: if ((step & 1u8) == 0u8) ==> if ((step & 1u8) == 1u8)
+src/apu.npk :: if ((step & 3u8) == 2u8) ==> if ((step & 3u8) == 0u8)
+src/apu.npk :: if (step == 7u8) ==> if (step == 6u8)
+src/apu.npk ::     if (a.awake && raw wave_tick(@a.wave)) { drop mix(a); } ==>     
+src/apu.npk ::     if (noise >= 0i64 && noise <= 256i64) { a.noise.length.left = noise; } ==>     
+src/apu.npk ::     a.wave.ram = ram; ==>     
+src/apu.npk ::         a.step = 0u8; ==>         
+src/apu.npk :: ((counter +% 4u16) & SEQUENCER_BIT) != 0u16 ==> false
+src/apu.npk :: a.step == 7u8 || (a.step == 6u8 && falls) ==> a.step == 7u8
+src/apu.npk :: (a.step & 3u8) == 2u8 && falls ==> false
+src/apu.npk :: (a.step & 1u8) == 1u8 || a.idle ==> (a.step & 1u8) == 1u8
+src/apu.npk ::         (0FF16hex) { drop length_load(@a.two.length, v); }, ==>         
+src/apu.npk ::         (0FF1Chex) { pass 9Fhexu8 | (a.wave.loudness << 5u8); }, ==>         (0FF1Chex) { pass 1Fhexu8 | (a.wave.loudness << 5u8); },
+src/apu.npk ::     a.samples.wanted = true; ==>     
+src/apu.npk :: first || second || fourth || a.wave.powered ==> first || second || fourth
+# --- samples
+src/samples.npk :: fixed int64:STEP = 375i64; ==> fixed int64:STEP = 374i64;
+src/samples.npk :: fixed int64:CHARGE = 240i64; ==> fixed int64:CHARGE = 260i64;
+src/samples.npk :: if (i == 15i64) { a = a +% s.mends[place]; ==> if (i == 15i64) { a = a;
+src/samples.npk :: a *% (BETWEEN - part) +% b *% part ==> a *% BETWEEN
+src/samples.npk ::     s.right = right; ==>     s.right = left;
+src/samples.npk ::     s.left_jumps[n] = 0i64; ==>     
+src/samples.npk ::     s.at = s.at -% SAMPLE; ==>     s.at = 0i64;
+src/samples.npk ::     s.at = ((cycles & 8191i64) * 2i64 * STEP) & (SAMPLE - 1i64); ==>     
+src/samples.npk ::     if (s.connected) { ==>     if (true) {
+src/samples.npk :: if (count < 0i64 || count >= ROOM) { pass NIL; } ==> if (count < 0i64 || count >= ROOM - 1i64) { pass NIL; }
+src/samples.npk ::     if (!s.wanted) { pass NIL; } ==>     
+src/samples.npk ::     if (n > 32767i64) { pass 32767i64; } ==>     
+src/samples.npk ::     pass is (n < -32768i64) : -32768i64 : n; ==>     pass n;
+# --- the pace
+run/pace.npk :: int64:step = STEP_TIME + p.trim; ==> int64:step = STEP_TIME;
+run/pace.npk :: (passed % STEP) * step / STEP ==> (passed % STEP) * STEP_TIME / STEP
+run/pace.npk :: is (trim > 10000i64) : 10000i64 ==> is (trim > 9000i64) : 9000i64
+run/sound.npk ::     pass (distance * 1953125i64) / 192000i64; ==>     pass (distance * 1953125i64) / 96000i64;
+run/sound.npk ::     s.trim = raw within(trim, LARGEST_TRIM); ==>     
+run/sound.npk :: int64:trim = raw trim_for(s.sway / 256i64) ==> int64:trim = 0i64 - raw trim_for(s.sway / 256i64)
+# --- the way to the card. Not here: `flush` keeps what the server didn't take. The kernel has
+# room for a second of sound, and the player stops sending long before that, so no test gets there.
+run/sound.npk ::         if (missing > 0i64) { drop put_silence(s, missing); } ==>         
+run/sound.npk ::         if (s.gain < RISE) { ==>         if (false) {
+run/sound.npk ::         drop pulse_put(@s.pulse, s.left * part / RISE, s.right * part / RISE); ==>         drop pulse_put(@s.pulse, s.left, s.right);
+run/sound.npk ::         drop pulse_put(@s.pulse, s.left, s.right); ==>         drop pulse_put(@s.pulse, s.right, s.left / 2i64);
+run/sound.npk ::     if (s.crowded > CROWDED) { ==>     if (false) {
+run/sound.npk ::     if (s.crowded > CROWDED) { ==>     if (s.crowded > 0i64) {
+run/sound.npk ::     from.count = 0i64; ==>     
+run/sound.npk ::     s.again = mono_now() +% AGAIN; ==>     s.again = mono_now() +% 60000000000i64;
+run/sound.npk ::             s.breaks = s.breaks +% 1i64; ==>             
+run/play.npk ::                             drop sound_rest(@g.sound); ==>                             
+run/play.npk ::             if (g.frames == TIME_TO_ANSWER && !g.sound.heard) { ==>             if (g.frames == TIME_TO_ANSWER) {
+run/play.npk ::         if (!g.silent) { ==>         if (true) {
+run/pulse.npk ::             if (!later) { pass raw pulse_close(p); } ==>             
+run/pulse.npk ::     p.owed = p.owed - samples * SAMPLE; ==>     
+run/pulse.npk ::                 (UNDERFLOW)     { p.dry = true; }, ==>                 
+run/pulse.npk ::             if (number != p.question) { p.sense = false; } ==>             if (false) { }
+run/pulse.npk ::         if (n > IN_ROOM - HEAD) { pass raw pulse_close(p); } ==>         
+run/pulse.npk ::     for (int64:i in from...p.count) { p.came[i - from] = p.came[i]; } ==>     
+run/pulse.npk ::     if (p.step != Step.Open && mono_now() -% p.until > 0i64) { pass raw pulse_close(p); } ==>     

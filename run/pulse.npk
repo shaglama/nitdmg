@@ -1,0 +1,426 @@
+// PulseAudio's own protocol, as far as playing one stream of samples needs it.
+//
+// PulseAudio is a program that has the sound card, and mixes what others send it. PipeWire,
+// which has taken its place on many desktops, answers to the same protocol. It goes through
+// a socket, like X11's, which is why sound can be written in Nitpick alone.
+//
+// Everything is a packet: five words that say how long it is and what it's for, and then
+// that many bytes. A command is a packet of values, each behind a letter that says its kind.
+// What isn't a command is samples. Every number has its high byte first.
+//
+// NOTHING HERE EVER WAITS. What the server hasn't sent yet is looked for again a frame later,
+// and what it doesn't take yet is sent then. So a server that hangs, or goes away, can't hold
+// the game up. And nothing trusts a length or a kind it was sent: whatever doesn't make sense
+// ends the connection.
+//
+// From PulseAudio's own description of the protocol, `PROTOCOL` in its sources, for version
+// 14, and the lists of numbers in its headers `native-common.h`, `tagstruct.h` and `def.h`.
+
+mod:pulse;
+
+use "../.nitpick/lib/nstr.npk".{nstr_starts_with};
+use "../src/samples.npk".{RATE};
+use "./linux.npk".*;
+
+fixed uint32:VERSION = 14u32;                   // of the protocol. Servers since 2008 have it.
+fixed uint32:NOTHING = 0FFFFFFFFhexu32;         // no number, and the commands' channel
+fixed int64:HEAD = 20i64;                       // a packet's five words
+
+// Commands, and the two answers.
+fixed uint32:FAILED = 0u32;
+fixed uint32:REPLY = 2u32;
+fixed uint32:CREATE_PLAYBACK_STREAM = 3u32;
+fixed uint32:AUTH = 8u32;
+fixed uint32:SET_CLIENT_NAME = 9u32;
+fixed uint32:REQUEST = 61u32;
+fixed uint32:UNDERFLOW = 63u32;
+fixed uint32:STREAM_KILLED = 64u32;
+fixed uint32:STREAM_MOVED = 78u32;
+
+// The letters before the values.
+fixed uint8:NUMBER = 4Chexu8;                   // L
+fixed uint8:TEXT = 74hexu8;                     // t
+fixed uint8:NO_TEXT = 4Ehexu8;                  // N
+fixed uint8:YES = 31hexu8;                      // 1
+fixed uint8:NO = 30hexu8;                       // 0
+fixed uint8:BYTES = 78hexu8;                    // x
+fixed uint8:PROPERTIES = 50hexu8;               // P
+
+pub fixed int64:SAMPLE = 4i64;                  // bytes, both sides together
+// How many samples the server should like to have in hand. It asks for more below that, and
+// so its asking says how many it has, as long as we stay under it.
+pub fixed int64:FULL = 7200i64;
+fixed int64:PORTION = 480i64;                   // how many at a time it's to ask for: 10 ms
+
+fixed int64:OUT_ROOM = 65536i64;
+fixed int64:IN_ROOM = 16384i64;                 // no answer to what we ask is a tenth of it
+fixed int64:PATIENCE = 5000000000i64;           // for an answer, in nanoseconds
+
+pub enum:Step = {
+    Closed;                     // no connection
+    Greeting;                   // waiting for an answer to who we are,
+    Naming;                     // to our name,
+    Opening;                    // and to the stream we want
+    Open;                       // samples can go
+};
+
+pub struct:Pulse = {
+    OwnedFd:socket;
+    Step:step;
+    uint32:question;            // the number of the last thing we asked
+    int64:until;                // and when its answer has to be here
+
+    buffer:out;                 // what's not sent yet
+    int64:used;
+    int64:start;                // where in it the last packet begins
+
+    buffer:came;                // what has come and isn't dealt with
+    int64:count;
+    int64:at;                   // the next value of the command at hand,
+    int64:over;                 // and where it ends
+    bool:sense;                 // it has made sense so far
+
+    uint32:stream;              // the server's number for ours
+    int64:full;                 // how many bytes it likes to have, the server says
+    int64:portion;              // and how many at a time it asks for
+    int64:owed;                 // how many more it has asked for than we've sent: that's below 0 when we've sent more
+    bool:dry;                   // it ran out
+};
+
+pub func:pulse_new = Pulse() never fails {
+    pass Pulse{
+        socket: own_fd((-1i32) =>! fd), step: Step.Closed, question: 0u32, until: 0i64,
+        out: buffer_new(OUT_ROOM), used: 0i64, start: 0i64,
+        came: buffer_new(IN_ROOM), count: 0i64, at: 0i64, over: 0i64, sense: true,
+        stream: 0u32, full: 0i64, portion: 0i64, owed: 0i64, dry: false
+    };
+};
+
+pub func:pulse_close = NIL(Pulse->:p) never fails {
+    p.socket = own_fd((-1i32) =>! fd);
+    p.step = Step.Closed;
+    p.used = 0i64;
+    p.count = 0i64;
+    pass NIL;
+};
+
+// How many samples the server has in hand, by its own asking.
+pub func:pulse_level = int64(Pulse->:p) never fails { pass (p.full - p.owed) / SAMPLE; };
+
+// --- what goes out ------------------------------------------------------------------------------
+
+// Sends what the server takes now.
+func:flush = NIL(Pulse->:p) never fails {
+    int64:sent = 0i64;
+    bool:takes = true;
+    while (takes && sent < p.used) decreases (p.used - sent) + (is (takes) : 1i64 : 0i64) {
+        uint8[]:rest = p.out[sent...p.used];
+        Result<int64>:n = write(p.socket.value, rest.ptr, rest.len);
+        if (n.is_error) {
+            if (n.err != WouldBlock && n.err != Interrupted) { pass raw pulse_close(p); }
+            takes = false;
+        }
+        else if (n.value <= 0i64) { takes = false; }
+        else { sent = sent + n.value; }
+    }
+    for (int64:i in sent...p.used) { p.out[i - sent] = p.out[i]; }
+    p.used = p.used - sent;
+    pass NIL;
+};
+
+func:put_8 = NIL(Pulse->:p, uint8:v) never fails {
+    p.out[p.used] = v;
+    p.used = p.used + 1i64;
+    pass NIL;
+};
+func:put_word_at = NIL(Pulse->:p, int64:at, uint32:v) never fails {
+    p.out[at] = (v >> 24u32) =>! uint8;
+    p.out[at +% 1i64] = ((v >> 16u32) & 0FFhexu32) =>! uint8;
+    p.out[at +% 2i64] = ((v >> 8u32) & 0FFhexu32) =>! uint8;
+    p.out[at +% 3i64] = (v & 0FFhexu32) =>! uint8;
+    pass NIL;
+};
+func:put_word = NIL(Pulse->:p, uint32:v) never fails {
+    drop put_word_at(p, p.used, v);
+    p.used = p.used + 4i64;
+    pass NIL;
+};
+func:put_number = NIL(Pulse->:p, uint32:v) never fails {
+    drop put_8(p, NUMBER);
+    pass raw put_word(p, v);
+};
+func:put_yes_or_no = NIL(Pulse->:p, bool:v) never fails { pass raw put_8(p, is (v) : YES : NO); };
+func:put_text = NIL(Pulse->:p, string:s) never fails {
+    drop put_8(p, TEXT);
+    for (int64:i in 0i64...s.len) { drop put_8(p, s.ptr[i]); }
+    pass raw put_8(p, 0u8);
+};
+// A list of one property. Its value counts the zero byte at its end.
+func:put_property = NIL(Pulse->:p, string:name, string:value) never fails {
+    drop put_8(p, PROPERTIES);
+    drop put_text(p, name);
+    uint32:n = ((value.len +% 1i64) & 0FFFFhexi64) =>! uint32;
+    drop put_number(p, n);
+    drop put_8(p, BYTES);
+    drop put_word(p, n);
+    for (int64:i in 0i64...value.len) { drop put_8(p, value.ptr[i]); }
+    drop put_8(p, 0u8);
+    pass raw put_8(p, NO_TEXT);
+};
+
+// Begins a packet for a channel. `end` fills in how long it is.
+func:begin = NIL(Pulse->:p, uint32:channel) never fails {
+    p.start = p.used;
+    drop put_word(p, 0u32);
+    drop put_word(p, channel);
+    drop put_word(p, 0u32);                                 // where in the stream: right after
+    drop put_word(p, 0u32);                                 // the last ones, as the flags say too
+    pass raw put_word(p, 0u32);
+};
+func:end_packet = NIL(Pulse->:p) never fails {
+    pass raw put_word_at(p, p.start, ((p.used - p.start - HEAD) & 0FFFFFhexi64) =>! uint32);
+};
+
+// A command that's answered. The answer bears the number that's sent with it.
+func:ask = NIL(Pulse->:p, uint32:command, Step:step) never fails {
+    p.step = step;
+    p.until = mono_now() +% PATIENCE;
+    drop begin(p, NOTHING);
+    drop put_number(p, command);
+    p.question = p.question +% 1u32;
+    pass raw put_number(p, p.question);
+};
+
+func:put_stream = NIL(Pulse->:p, int64:wanted) never fails {
+    drop put_8(p, 61hexu8);                                 // `a`, a kind of samples:
+    drop put_8(p, 3u8);                                     // 16 bits, the low byte first,
+    drop put_8(p, 2u8);                                     // two of them
+    drop put_word(p, (RATE & 0FFFFFhexi64) =>! uint32);
+    drop put_8(p, 6Dhexu8);                                 // `m`, whose they are:
+    drop put_8(p, 2u8);
+    drop put_8(p, 1u8);                                     // the left
+    drop put_8(p, 2u8);                                     // and the right
+    drop put_number(p, NOTHING);                            // to whichever card the user has chosen,
+    drop put_8(p, NO_TEXT);                                 // by number or by name
+    drop put_number(p, NOTHING);                            // as much room as there is
+    drop put_yes_or_no(p, false);                           // and don't hold it back
+    drop put_number(p, ((FULL * SAMPLE) & 0FFFFFhexi64) =>! uint32);
+    drop put_number(p, ((wanted * SAMPLE) & 0FFFFFhexi64) =>! uint32);  // it starts once it has these
+    drop put_number(p, ((PORTION * SAMPLE) & 0FFFFFhexi64) =>! uint32);
+    drop put_number(p, 0u32);                               // in step with no other stream
+    drop put_8(p, 76hexu8);                                 // `v`, how loud each side is: as it's sent
+    drop put_8(p, 2u8);
+    drop put_word(p, 10000hexu32);
+    drop put_word(p, 10000hexu32);
+    for (int64:i in 0i64...7i64) { drop put_yes_or_no(p, false); }  // convert it as you see fit
+    drop put_yes_or_no(p, false);                           // not muted
+    drop put_yes_or_no(p, false);                           // the figures above are for the stream alone,
+    drop put_property(p, "media.name", "Game Boy");
+    drop put_yes_or_no(p, false);                           // the user's own volume, if there's one
+    pass raw put_yes_or_no(p, true);                        // and ask early, in small portions
+};
+
+// --- what comes in ------------------------------------------------------------------------------
+
+func:word_at = uint32(Pulse->:p, int64:at) never fails {
+    pass ((p.came[at] => uint32) << 24u32) | ((p.came[at +% 1i64] => uint32) << 16u32)
+        | ((p.came[at +% 2i64] => uint32) << 8u32) | (p.came[at +% 3i64] => uint32);
+};
+
+// The next value of the command at hand. If it isn't of this kind, the command makes no sense.
+func:next_8 = uint8(Pulse->:p) never fails {
+    if (p.at >= p.over) { p.sense = false; pass 0u8; }
+    p.at = p.at + 1i64;
+    pass p.came[p.at - 1i64];
+};
+func:next_number = uint32(Pulse->:p) never fails {
+    if (raw next_8(p) != NUMBER || p.at + 4i64 > p.over) { p.sense = false; pass 0u32; }
+    p.at = p.at + 4i64;
+    pass raw word_at(p, p.at - 4i64);
+};
+func:skip_yes_or_no = NIL(Pulse->:p) never fails {
+    uint8:kind = raw next_8(p);
+    if (kind != YES && kind != NO) { p.sense = false; }
+    pass NIL;
+};
+func:skip_text = NIL(Pulse->:p) never fails {
+    uint8:kind = raw next_8(p);
+    if (kind == NO_TEXT) { pass NIL; }
+    if (kind != TEXT) { p.sense = false; }
+    while (p.sense && raw next_8(p) != 0u8) decreases (p.over - p.at) + (is (p.sense) : 1i64 : 0i64) { }
+    pass NIL;
+};
+
+// A number of bytes that could be. The most is far beyond any sound's.
+func:amount = int64(Pulse->:p, uint32:n) never fails {
+    if (n > 40000000hexu32) { p.sense = false; pass 0i64; }
+    pass n => int64;
+};
+
+func:answered = NIL(Pulse->:p, int64:wanted) never fails {
+    pick (p.step) {
+        (Step.Greeting) {
+            discard(raw next_number(p));                            // its version, and we've said ours
+            drop ask(p, SET_CLIENT_NAME, Step.Naming);
+            drop put_property(p, "application.name", "nitdmg");
+            drop end_packet(p);
+        },
+        (Step.Naming) {
+            drop ask(p, CREATE_PLAYBACK_STREAM, Step.Opening);
+            drop put_stream(p, wanted);
+            drop end_packet(p);
+        },
+        (Step.Opening) {
+            p.stream = raw next_number(p);
+            discard(raw next_number(p));
+            p.owed = raw amount(p, raw next_number(p));
+            discard(raw next_number(p));
+            p.full = raw amount(p, raw next_number(p));
+            discard(raw next_number(p));
+            p.portion = raw amount(p, raw next_number(p));
+            p.dry = true;
+            p.step = Step.Open;
+        },
+        (*) { p.sense = false; }
+    }
+    pass NIL;
+};
+
+// The command at hand, whole.
+func:obey = NIL(Pulse->:p, int64:wanted) never fails {
+    p.sense = true;
+    uint32:command = raw next_number(p);
+    uint32:number = raw next_number(p);
+    pick (command) {
+        (FAILED) { p.sense = false; },                      // it won't have us
+        (REPLY)  {
+            if (number != p.question) { p.sense = false; }
+            else { drop answered(p, wanted); }
+        },
+        // The rest come by themselves, about the stream whose number is next.
+        (*) {
+            if (p.step != Step.Open || raw next_number(p) != p.stream) { p.sense = true; pass NIL; }
+            pick (command) {
+                (REQUEST) {
+                    p.owed = p.owed + raw amount(p, raw next_number(p));
+                    if (p.owed > 40000000hexi64) { p.sense = false; }
+                },
+                (UNDERFLOW)     { p.dry = true; },
+                (STREAM_KILLED) { p.sense = false; },
+                (STREAM_MOVED)  {                           // the user chose another card
+                    discard(raw next_number(p));
+                    drop skip_text(p);
+                    drop skip_yes_or_no(p);
+                    discard(raw next_number(p));
+                    p.full = raw amount(p, raw next_number(p));
+                    discard(raw next_number(p));
+                    p.portion = raw amount(p, raw next_number(p));
+                },
+                (*) { }
+            }
+        }
+    }
+    pass NIL;
+};
+
+// Deals with all that has come whole, up to a room's worth, and sends what's left to send.
+// `wanted` is how many samples the stream is to start with.
+pub func:pulse_look = NIL(Pulse->:p, int64:wanted) never fails {
+    if (p.step == Step.Closed) { pass NIL; }
+    if (p.count < IN_ROOM) {
+        uint8[]:free = p.came[p.count...IN_ROOM];
+        Result<int64>:n = read(p.socket.value, free.ptr, free.len);
+        if (n.is_error) {
+            bool:later = n.err == WouldBlock || n.err == Interrupted;
+            if (!later) { pass raw pulse_close(p); }                    // the server has gone
+        }
+        else { p.count = p.count + n.value; }
+    }
+    int64:from = 0i64;
+    bool:more = true;
+    while (more && p.count - from >= HEAD) decreases (p.count - from) + (is (more) : 1i64 : 0i64) {
+        int64:n = raw word_at(p, from) => int64;
+        if (n > IN_ROOM - HEAD) { pass raw pulse_close(p); }
+        if (p.count - from < HEAD + n) { more = false; continue; }
+        p.at = from + HEAD;
+        p.over = from + HEAD + n;
+        from = p.over;
+        if (raw word_at(p, from - n - HEAD + 4i64) == NOTHING) { drop obey(p, wanted); }
+        if (!p.sense) { pass raw pulse_close(p); }
+    }
+    for (int64:i in from...p.count) { p.came[i - from] = p.came[i]; }
+    p.count = p.count - from;
+    if (p.step != Step.Open && mono_now() -% p.until > 0i64) { pass raw pulse_close(p); }
+    pass raw flush(p);
+};
+
+// --- samples ------------------------------------------------------------------------------------
+
+// Begins a packet of so many samples, for `pulse_put` to fill. False when there's no room for
+// it, since the server takes nothing.
+pub func:pulse_begin = bool(Pulse->:p, int64:samples) never fails {
+    if (p.step != Step.Open || samples <= 0i64 || p.used + HEAD + samples * SAMPLE > OUT_ROOM) { pass false; }
+    drop begin(p, p.stream);
+    p.owed = p.owed - samples * SAMPLE;
+    pass true;
+};
+func:put_side = NIL(Pulse->:p, int64:v) never fails {
+    drop put_8(p, (v & 0FFhexi64) =>! uint8);
+    pass raw put_8(p, ((v >> 8i64) & 0FFhexi64) =>! uint8);
+};
+pub func:pulse_put = NIL(Pulse->:p, int64:left, int64:right) never fails {
+    drop put_side(p, left);
+    pass raw put_side(p, right);
+};
+pub func:pulse_end = NIL(Pulse->:p) never fails {
+    drop end_packet(p);
+    pass raw flush(p);
+};
+
+// --- where the server is, and the key to it ---------------------------------------------------------
+
+// The path of its socket on this computer, or nothing. PULSE_SERVER may name several places,
+// and this takes the first on this computer.
+func:server_path = string() {
+    string:named = relay variable("PULSE_SERVER");
+    int64:at = 0i64;
+    while (at < named.len) decreases named.len - at {
+        int64:over = at;
+        while (over < named.len && named.ptr[over] != 32u8) decreases named.len - over { over = over + 1i64; }
+        string:one = relay string_slice(named, at, over);
+        if (raw nstr_starts_with(one, "/")) { pass one; }
+        if (raw nstr_starts_with(one, "unix:/")) { pass relay string_slice(one, 5i64, one.len); }
+        at = over + 1i64;
+    }
+    if (named.len != 0i64) { pass ""; }
+    string:folder = relay variable("PULSE_RUNTIME_PATH");
+    if (folder.len != 0i64) { pass folder + "/native"; }
+    folder = relay variable("XDG_RUNTIME_DIR");
+    if (folder.len != 0i64) { pass folder + "/pulse/native"; }
+    pass "";
+};
+
+// 256 bytes that the user can read and nobody else. Without them the server goes by whose
+// program this is, which the kernel tells it. PipeWire does that anyway.
+func:secret = string() {
+    string:named = relay variable("PULSE_COOKIE");
+    if (named.len != 0i64) { pass relay read_file(relay to_cstring(named)); }
+    string:home = relay variable("HOME");
+    Result<string>:file = read_file(relay to_cstring(home + "/.config/pulse/cookie"));
+    if (file.is_error) { file = read_file(relay to_cstring(home + "/.pulse-cookie")); }
+    pass relay move(file);
+};
+
+// Connects and says who we are. It fails when nothing answers there.
+pub func:pulse_open = NIL(Pulse->:p) {
+    drop pulse_close(p);
+    p.socket = relay connect_to(relay server_path(), false);
+    string:key = secret() ?| "";
+    drop ask(p, AUTH, Step.Greeting);
+    drop put_number(p, VERSION);
+    drop put_8(p, BYTES);
+    drop put_word(p, 256u32);
+    for (int64:i in 0i64...256i64) { drop put_8(p, is (key.len == 256i64) : key.ptr[i] : 0u8); }
+    drop end_packet(p);
+    pass raw flush(p);
+};

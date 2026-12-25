@@ -54,6 +54,9 @@ MEALYBUG_REPO=https://github.com/mattcurrie/mealybug-tearoom-tests.git
 MEALYBUG_COMMIT=70e88fb90b59d19dfbb9c3ac36c64105202bb1f4
 RTC3TEST_REPO=https://github.com/aaaaaa123456789/rtc3test.git
 RTC3TEST_COMMIT=80ae792bf1b3c3387929b912e6df001af3511e24
+# Only the sound tests of this one, which its own assembler builds, a Python program.
+GAMBATTE_REPO=https://github.com/pokemon-speedrunning/gambatte-core.git
+GAMBATTE_COMMIT=5a41a68c25402421fb1983ddadc9faf2418ddb0f
 
 # The library that dmg-acid2 and the Mealybug tests share, as each of them pins it.
 MGBLIB_REPO=https://github.com/mattcurrie/mgblib.git

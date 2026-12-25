@@ -1,15 +1,15 @@
-// Runs a ROM with no window and no sound:
+// Runs a ROM with no window:
 //
-//   nitdmg ROM [--until blargg|mooneye|breakpoint] [--seconds N] [--frame N]
-//              [--keys SCRIPT] [--shot FILE] [--trace FILE] [--speed]
+//   nitdmg ROM [--until blargg|mooneye|breakpoint|gambatte] [--seconds N] [--frame N]
+//              [--keys SCRIPT] [--shot FILE] [--sound FILE] [--trace FILE] [--speed]
 //
 // It runs for N seconds of the Game Boy's time, 60 unless told otherwise, as
 // fast as it can, or up to the Nth VBlank if `--frame` names one that comes first.
 // `--until` names how a test ROM says it's finished, and the run ends there.
 // `--keys` presses buttons: see keys.npk. What the ROM sends to the link port goes
 // to the standard output. `--shot` saves the screen as it is when the run ends, as
-// a PNG. `--trace` writes a line for each instruction, and `--speed` says at the
-// end how fast it went.
+// a PNG, and `--sound` all that was heard, as a WAV file. `--trace` writes a line for
+// each instruction, and `--speed` says at the end how fast it went.
 //
 // It exits with 0 when the test passed, or when there was no test and the time
 // is up; 1 when the test failed; 2 when it can't start; and 3 when the time was
@@ -22,19 +22,23 @@ use "../.nitpick/lib/nstr.npk".{nstr_starts_with};
 use "../src/cartridge.npk".*;
 use "../src/cpu.npk".*;
 use "../src/machine.npk".*;
+use "../src/apu.npk".{apu_listen};
+use "../src/samples.npk".{ROOM};
 use "../src/serial.npk".{serial_take};
 use "./game.npk".*;
 use "./keys.npk".*;
 use "./png.npk".*;
 use "./trace.npk".*;
 use "./verdict.npk".*;
+use "./wav.npk".*;
 
 error:CannotPrint;
 
 fixed int64:CYCLES_A_SECOND = 1048576i64;
 
 struct:Options = {
-    string:rom; Test:test; int64:seconds; int64:frame; Keys:keys; string:trace; string:shot; bool:speed;
+    string:rom; Test:test; int64:seconds; int64:frame; Keys:keys; string:trace; string:shot;
+    string:sound; bool:speed;
 };
 
 // One byte as text, whatever it is.
@@ -48,7 +52,7 @@ func:letter_of = string(uint8:b) {
 func:options_in = Options?(cstring[]:argv) {
     Options:o = Options{
         rom: "", test: Test.None, seconds: 60i64, frame: 0i64, keys: (relay keys_from("")) ??! CannotPrint,
-        trace: "", shot: "", speed: false
+        trace: "", shot: "", sound: "", speed: false
     };
     int64:n = argv.len;
     int64:i = 1i64;
@@ -66,6 +70,7 @@ func:options_in = Options?(cstring[]:argv) {
         i = i + 1i64;
         if (string_equals(word, "--trace")) { o.trace = move(value); }
         else if (string_equals(word, "--shot")) { o.shot = move(value); }
+        else if (string_equals(word, "--sound")) { o.sound = move(value); }
         else if (string_equals(word, "--keys")) {
             Keys?:keys = relay keys_from(value);
             if (keys == NIL) { pass NIL; }
@@ -80,6 +85,7 @@ func:options_in = Options?(cstring[]:argv) {
             if (string_equals(value, "blargg")) { o.test = Test.Blargg; }
             else if (string_equals(value, "mooneye")) { o.test = Test.Mooneye; }
             else if (string_equals(value, "breakpoint")) { o.test = Test.Breakpoint; }
+            else if (string_equals(value, "gambatte")) { o.test = Test.Gambatte; }
             else { pass NIL; }
         }
         else { pass NIL; }
@@ -89,8 +95,9 @@ func:options_in = Options?(cstring[]:argv) {
 };
 
 // Runs the ROM until the test is over or the time is up.
-func:run = Verdict(Cpu->:c, Machine->:m, Options->:o, NioW->:out, NioW->:trace) {
-    int64:until = o.seconds * CYCLES_A_SECOND;
+func:run = Verdict(Cpu->:c, Machine->:m, Options->:o, NioW->:out, NioW->:trace, Wav->:wav) {
+    int64:until = is (o.test == Test.Gambatte) : GAMBATTE_LOOKS : o.seconds * CYCLES_A_SECOND;
+    int64:jumps = 0i64;
     bool:tracing = o.trace.len != 0i64;
     string:said = "";
     bool:started = false;
@@ -106,7 +113,9 @@ func:run = Verdict(Cpu->:c, Machine->:m, Options->:o, NioW->:out, NioW->:trace) 
                 if (v != Verdict.Running) { pass v; }
             }
         }
+        if (o.test == Test.Gambatte && m.cycles < GAMBATTE_LISTENS) { jumps = m.apu.samples.jumps; }
         drop cpu_step(c, m);
+        if (m.apu.samples.count > ROOM / 2i64) { relay wav_take(wav, @m.apu.samples); }
         if (m.ppu.frames != frame) {
             frame = m.ppu.frames;
             uint8?:held = relay keys_at(@o.keys, frame);
@@ -134,12 +143,17 @@ func:run = Verdict(Cpu->:c, Machine->:m, Options->:o, NioW->:out, NioW->:trace) 
             }
         }
     }
+    if (o.test == Test.Gambatte) {
+        relay nio_line(out, raw gambatte_text(m, m.apu.samples.jumps != jumps));
+        pass Verdict.Passed;
+    }
     pass Verdict.Running;
 };
 
 func:usage = NIL(NioW->:out) {
-    relay nio_line(out, "usage: nitdmg ROM [--until blargg|mooneye|breakpoint] [--seconds N] [--frame N]");
-    pass relay nio_line(out, "              [--keys 60:start,64:,200:right+a] [--shot FILE] [--trace FILE] [--speed]");
+    relay nio_line(out, "usage: nitdmg ROM [--until blargg|mooneye|breakpoint|gambatte] [--seconds N] [--frame N]");
+    relay nio_line(out, "              [--keys 60:start,64:,200:right+a] [--shot FILE] [--sound FILE]");
+    pass relay nio_line(out, "              [--trace FILE] [--speed]");
 };
 
 func:main = int32(cstring[]:argv) {
@@ -167,8 +181,15 @@ func:main = int32(cstring[]:argv) {
 
     Cpu:c = raw cpu_after_boot(cart.rom[014Dhexi64]);
     Machine:m = raw machine_after_boot(move(cart));
+    if (o.sound.len != 0i64 || o.test == Test.Gambatte) { drop apu_listen(@m.apu, m.cycles); }
+    // With nobody to hear it, it has nowhere to go.
+    Wav:wav = wav_begin(is (o.sound.len != 0i64) : o.sound + "" : "/dev/null" + "") ?! CannotPrint;
     int64:from = mono_now();
-    Verdict:v = run(@c, @m, @o, @out, @trace) ?! CannotPrint;
+    Verdict:v = run(@c, @m, @o, @out, @trace, @wav) ?! CannotPrint;
+    if (o.sound.len != 0i64) {
+        wav_take(@wav, @m.apu.samples) ?! CannotPrint;
+        wav_end(@wav) ?! CannotPrint;
+    }
     if (o.shot.len != 0i64) {
         buffer:image = raw png_of(@m.ppu.video.screen);
         write_file(to_cstring(o.shot) ?! CannotPrint, string_from_bytes(image.ptr, image.len)) ?! CannotPrint;

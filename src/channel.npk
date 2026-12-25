@@ -1,0 +1,114 @@
+// What the sound's channels have in common: the length counter, which ends a note by
+// itself, and the envelope, which makes it louder or softer as it goes.
+//
+// Both are moved by the sequencer in apu.npk, 256 and 64 times a second.
+//
+// Written from the Pan Docs ("Audio Registers" and, for what happens at the edges, "Audio
+// details") and from what Blargg's `dmg_sound` tests say in their source.
+
+mod:channel;
+
+// NRx4, which every channel has.
+pub fixed uint8:TRIGGER = 80hexu8;
+pub fixed uint8:TIMED   = 40hexu8;          // the length counts
+
+// --- length ----------------------------------------------------------------------------------
+
+Rules<int64>:Steps = { $ >= 0i64, $ <= 256i64 };
+
+pub struct:Length = {
+    limit<Steps> int64:left;                // steps until the channel is switched off
+    limit<Steps> int64:whole;               // the longest it can be: 64, or 256 for the wave
+    bool:counts;
+};
+
+pub func:length_new = Length(limit<Steps> int64:whole) never fails {
+    pass Length{ left: 0i64, whole: whole, counts: false };
+};
+
+// NRx1. The larger the number, the shorter the note.
+pub func:length_load = NIL(Length->:l, uint8:v) never fails {
+    int64:gone = (v => int64) & (l.whole -% 1i64);
+    int64:left = l.whole -% gone;
+    if (left >= 0i64 && left <= 256i64) { l.left = left; }
+    pass NIL;
+};
+
+// One step. True when it was the last, and the channel ends.
+pub func:length_step = bool(Length->:l) never fails {
+    int64:left = l.left;
+    if (!l.counts || left <= 0i64) { pass false; }
+    l.left = left - 1i64;
+    pass left == 1i64;
+};
+
+// NRx4, for its part. `between` says that the sequencer's next step isn't one that counts the
+// length. Starting to count takes a step of its own then, and so does a trigger that has to
+// fill an empty counter. True when that ended the channel. A trigger starts it again after.
+pub func:length_control = bool(Length->:l, uint8:v, bool:between) never fails {
+    bool:counted = l.counts;
+    bool:over = false;
+    l.counts = (v & TIMED) != 0u8;
+    if (between && !counted) { over = raw length_step(l); }
+    if ((v & TRIGGER) != 0u8 && l.left == 0i64) {
+        l.left = l.whole;
+        if (between) { discard(raw length_step(l)); }
+    }
+    pass over;
+};
+
+// --- envelope --------------------------------------------------------------------------------
+
+pub struct:Envelope = {
+    uint8:set;          // NRx2: the volume to start from, which way it goes, and how often
+    uint8:volume;       // now, 0 to 15
+    uint8:left;         // steps until it changes
+    bool:moving;        // until it comes to an end of the scale
+};
+
+pub func:envelope_new = Envelope() never fails {
+    pass Envelope{ set: 0u8, volume: 0u8, left: 8u8, moving: false };
+};
+
+// Has the channel's converter power? It does while any of NRx2's top five bits is set. With
+// no power there's no channel.
+pub func:envelope_powered = bool(Envelope->:e) never fails { pass (e.set & 0F8hexu8) != 0u8; };
+
+func:rises = bool(uint8:set) pure never fails { pass (set & 8u8) != 0u8; };
+
+// A pace of 0 is one of 8, but then nothing changes.
+func:pace = uint8(uint8:set) pure never fails { pass is ((set & 7u8) == 0u8) : 8u8 : set & 7u8; };
+
+// `soon` says that the sequencer's next step moves the envelopes. That one doesn't count.
+pub func:envelope_trigger = NIL(Envelope->:e, bool:soon) never fails {
+    e.volume = e.set >> 4u8;
+    e.left = raw pace(e.set) +% (is (soon) : 1u8 : 0u8);
+    e.moving = true;
+    pass NIL;
+};
+
+pub func:envelope_step = NIL(Envelope->:e) never fails {
+    e.left = e.left -% 1u8;
+    if (e.left != 0u8) { pass NIL; }
+    e.left = raw pace(e.set);
+    if ((e.set & 7u8) == 0u8 || !e.moving) { pass NIL; }
+    if (e.volume == (is (raw rises(e.set)) : 15u8 : 0u8)) { e.moving = false; pass NIL; }
+    e.volume = is (raw rises(e.set)) : e.volume +% 1u8 : e.volume -% 1u8;
+    pass NIL;
+};
+
+// NRx2. Writing it while the channel plays moves the volume too, by accident, and some games
+// change it that way. How differs from one Game Boy to the next. What's certain is that going
+// up with a pace of 0 adds one, and the rest is what the Pan Docs give for the steadiest of
+// them.
+pub func:envelope_write = NIL(Envelope->:e, uint8:v, bool:playing) never fails {
+    if (playing) {
+        uint8:volume = e.volume;
+        if ((e.set & 7u8) == 0u8 && e.moving) { volume = volume +% 1u8; }
+        else if (!(raw rises(e.set))) { volume = volume +% 2u8; }
+        if (raw rises(e.set) != raw rises(v)) { volume = 16u8 -% volume; }
+        e.volume = volume & 0Fhexu8;
+    }
+    e.set = v;
+    pass NIL;
+};

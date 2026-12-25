@@ -12,8 +12,8 @@
 #                 these screens was looked at once, and said that every test passed.
 #                 For the team's own ROMs it notices a change and no more. roms/README.md
 #                 says how those were checked.
-#   part6         it can't pass before that part of the plan. It's run too, and if it
-#                 passes all the same the gate fails, so that this list stays true
+#   says:WORD     the screen starts with the digits after `out`, or something was heard at
+#                 the end (`audio1`) or nothing was (`audio0`)
 #   fail          it's made for another model: a failure is seen as one
 #   unfinished    it needs more than SECONDS: a run that's cut short isn't a pass
 #
@@ -38,6 +38,9 @@ blargg mem_timing/mem_timing.gb 5 pass
 blargg mem_timing-2/mem_timing.gb 6 pass
 blargg halt_bug.gb 5 screen:606b4d4c2b1a539c0452e6bc47146ae4c02583d81d3ee7525eb270f1a181cf03
 blargg oam_bug/oam_bug.gb 40 pass
+
+# dmg_sound is all twelve of its tests.
+blargg dmg_sound/dmg_sound.gb 40 pass
 
 # --- the timer and DIV
 mooneye acceptance/boot_div-dmgABCmgb.gb 10 pass
@@ -95,10 +98,10 @@ mooneye acceptance/ret_timing.gb 10 pass
 mooneye acceptance/reti_timing.gb 10 pass
 mooneye acceptance/rst_timing.gb 10 pass
 
-# --- the rest. boot_hwio reads the sound's registers
+# --- the rest
 mooneye acceptance/bits/reg_f.gb 10 pass
 mooneye acceptance/bits/unused_hwio-GS.gb 10 pass
-mooneye acceptance/boot_hwio-dmgABCmgb.gb 5 part6
+mooneye acceptance/boot_hwio-dmgABCmgb.gb 5 pass
 mooneye acceptance/boot_regs-dmgABC.gb 10 pass
 mooneye acceptance/instr/daa.gb 10 pass
 mooneye acceptance/serial/boot_sclk_align-dmgABCmgb.gb 10 pass
@@ -148,7 +151,7 @@ mooneye emulator-only/mbc5/rom_512kb.gb 10 pass
 mooneye emulator-only/mbc5/rom_64Mb.gb 10 pass
 mooneye emulator-only/mbc5/rom_8Mb.gb 10 pass
 
-# --- for other models. boot_hwio's two fail too, but say nothing yet: see above
+# --- for other models
 mooneye acceptance/boot_div-S.gb 5 fail
 mooneye acceptance/boot_div-dmg0.gb 5 fail
 mooneye acceptance/boot_div2-S.gb 5 fail
@@ -189,3 +192,149 @@ mealybug build/ppu/m3_wx_6_change.gb 5 mealybug/expected/DMG-blob/m3_wx_6_change
 rtc3test rtc3test.gb 20 screen:6725c4de6b48ce586847909eccd691bb7e62ed5f48b5bee55f89540de431e2c1 60:a,66:
 rtc3test rtc3test.gb 28 screen:23c737361b2e1c34d3dd264ef9acc36067b3fd1e04b272d05dbfb9ed23c4f913 60:down,66:,80:a,86:
 rtc3test rtc3test.gb 32 screen:a39d61199372ea4d0ab527f4bdaaab97ddeeddd860659feca13167d8fd521c4b 60:down,66:,80:down,86:,100:a,106:
+
+# --- sound, down to the M-cycle, from gambatte's hardware tests: all those that were run on
+# a DMG, which their names call `dmg08`. The name says what it did. (An `x` in it says that
+# gambatte does something else.)
+gambatte test/hwtests/sound/ch1_div_write_reset_length_counter_timing_nr52_1_dmg08_cgb04c_outF1.gbc 1 says:outF1
+gambatte test/hwtests/sound/ch1_div_write_reset_length_counter_timing_nr52_2_dmg08_cgb04c_outF0.gbc 1 says:outF0
+gambatte test/hwtests/sound/ch1_duty0_pattern_pos0_dmg08_cgb04c_outaudio0.gbc 1 says:audio0
+gambatte test/hwtests/sound/ch1_duty0_pattern_pos1_dmg08_cgb04c_outaudio0.gbc 1 says:audio0
+gambatte test/hwtests/sound/ch1_duty0_pattern_pos2_dmg08_cgb04c_outaudio0.gbc 1 says:audio0
+gambatte test/hwtests/sound/ch1_duty0_pattern_pos3_dmg08_cgb04c_outaudio0.gbc 1 says:audio0
+gambatte test/hwtests/sound/ch1_duty0_pattern_pos4_dmg08_cgb04c_outaudio0.gbc 1 says:audio0
+gambatte test/hwtests/sound/ch1_duty0_pattern_pos5_dmg08_cgb04c_outaudio0.gbc 1 says:audio0
+gambatte test/hwtests/sound/ch1_duty0_pattern_pos6_dmg08_cgb04c_outaudio0.gbc 1 says:audio0
+gambatte test/hwtests/sound/ch1_duty0_pattern_pos7_dmg08_cgb04c_outaudio1.gbc 1 says:audio1
+gambatte test/hwtests/sound/ch1_duty0_pattern_pos8_dmg08_cgb04c_outaudio0.gbc 1 says:audio0
+gambatte test/hwtests/sound/ch1_duty0_pos6_to_pos7_timing_1_dmg08_cgb04c_outaudio0.gbc 1 says:audio0
+gambatte test/hwtests/sound/ch1_duty0_pos6_to_pos7_timing_2_dmg08_cgb04c_outaudio1.gbc 1 says:audio1
+gambatte test/hwtests/sound/ch1_duty0_to_duty3_pos3_0_dmg08_cgb04c_outaudio1.gbc 1 says:audio1
+gambatte test/hwtests/sound/ch1_duty0_to_duty3_pos3_1_dmg08_cgb_xoutaudio1.gbc 1 says:audio1
+gambatte test/hwtests/sound/ch1_duty0_to_duty3_pos3_2_dmg08_cgb04c_outaudio0.gbc 1 says:audio0
+gambatte test/hwtests/sound/ch1_duty0_to_duty3_pos3_dmg08_cgb04c_outaudio0.gbc 1 says:audio0
+gambatte test/hwtests/sound/ch1_duty1_pattern_pos0_dmg08_cgb04c_outaudio0.gbc 1 says:audio0
+gambatte test/hwtests/sound/ch1_duty1_pattern_pos1_dmg08_cgb04c_outaudio0.gbc 1 says:audio0
+gambatte test/hwtests/sound/ch1_duty1_pattern_pos2_dmg08_cgb04c_outaudio0.gbc 1 says:audio0
+gambatte test/hwtests/sound/ch1_duty1_pattern_pos3_dmg08_cgb04c_outaudio0.gbc 1 says:audio0
+gambatte test/hwtests/sound/ch1_duty1_pattern_pos4_dmg08_cgb04c_outaudio0.gbc 1 says:audio0
+gambatte test/hwtests/sound/ch1_duty1_pattern_pos5_dmg08_cgb04c_outaudio0.gbc 1 says:audio0
+gambatte test/hwtests/sound/ch1_duty1_pattern_pos6_dmg08_cgb04c_outaudio0.gbc 1 says:audio0
+gambatte test/hwtests/sound/ch1_duty1_pattern_pos7_dmg08_cgb04c_outaudio1.gbc 1 says:audio1
+gambatte test/hwtests/sound/ch1_duty1_pattern_pos8_dmg08_cgb04c_outaudio1.gbc 1 says:audio1
+gambatte test/hwtests/sound/ch1_duty2_pattern_pos0_dmg08_cgb04c_outaudio0.gbc 1 says:audio0
+gambatte test/hwtests/sound/ch1_duty2_pattern_pos1_dmg08_cgb04c_outaudio0.gbc 1 says:audio0
+gambatte test/hwtests/sound/ch1_duty2_pattern_pos2_dmg08_cgb04c_outaudio0.gbc 1 says:audio0
+gambatte test/hwtests/sound/ch1_duty2_pattern_pos3_dmg08_cgb04c_outaudio0.gbc 1 says:audio0
+gambatte test/hwtests/sound/ch1_duty2_pattern_pos4_dmg08_cgb04c_outaudio0.gbc 1 says:audio0
+gambatte test/hwtests/sound/ch1_duty2_pattern_pos5_dmg08_cgb04c_outaudio1.gbc 1 says:audio1
+gambatte test/hwtests/sound/ch1_duty2_pattern_pos6_dmg08_cgb04c_outaudio1.gbc 1 says:audio1
+gambatte test/hwtests/sound/ch1_duty2_pattern_pos7_dmg08_cgb04c_outaudio1.gbc 1 says:audio1
+gambatte test/hwtests/sound/ch1_duty2_pattern_pos8_dmg08_cgb04c_outaudio1.gbc 1 says:audio1
+gambatte test/hwtests/sound/ch1_duty3_pattern_pos0_dmg08_cgb04c_outaudio0.gbc 1 says:audio0
+gambatte test/hwtests/sound/ch1_duty3_pattern_pos1_dmg08_cgb04c_outaudio1.gbc 1 says:audio1
+gambatte test/hwtests/sound/ch1_duty3_pattern_pos2_dmg08_cgb04c_outaudio1.gbc 1 says:audio1
+gambatte test/hwtests/sound/ch1_duty3_pattern_pos3_dmg08_cgb04c_outaudio1.gbc 1 says:audio1
+gambatte test/hwtests/sound/ch1_duty3_pattern_pos4_dmg08_cgb04c_outaudio1.gbc 1 says:audio1
+gambatte test/hwtests/sound/ch1_duty3_pattern_pos5_dmg08_cgb04c_outaudio1.gbc 1 says:audio1
+gambatte test/hwtests/sound/ch1_duty3_pattern_pos6_dmg08_cgb04c_outaudio1.gbc 1 says:audio1
+gambatte test/hwtests/sound/ch1_duty3_pattern_pos7_dmg08_cgb04c_outaudio0.gbc 1 says:audio0
+gambatte test/hwtests/sound/ch1_duty3_pattern_pos8_dmg08_cgb04c_outaudio0.gbc 1 says:audio0
+gambatte test/hwtests/sound/ch1_init_pos_1_dmg08_outaudio0_cgb04c_outaudio1.gbc 1 says:audio0
+gambatte test/hwtests/sound/ch1_init_pos_2_dmg08_cgb04c_outaudio1.gbc 1 says:audio1
+gambatte test/hwtests/sound/ch1_init_pos_3_dmg08_cgb04c_outaudio1.gbc 1 says:audio1
+gambatte test/hwtests/sound/ch1_init_pos_4_dmg08_outaudio1_cgb04c_outaudio0.gbc 1 says:audio1
+gambatte test/hwtests/sound/ch1_init_pos_5_dmg08_outaudio1_cgb04c_outaudio0.gbc 1 says:audio1
+gambatte test/hwtests/sound/ch1_init_pos_6_dmg08_cgb04c_outaudio0.gbc 1 says:audio0
+gambatte test/hwtests/sound/ch1_init_pos_7_dmg08_cgb04c_outaudio0.gbc 1 says:audio0
+gambatte test/hwtests/sound/ch1_init_pos_8_dmg08_outaudio0_cgb04c_outaudio1.gbc 1 says:audio0
+gambatte test/hwtests/sound/ch1_init_reset_sweep_counter_timing_10_dmg08_outaudio0_cgb04c_outaudio1.gbc 1 says:audio0
+gambatte test/hwtests/sound/ch1_init_reset_sweep_counter_timing_11_dmg08_outaudio0_cgb_xoutaudio1lowpitch.gbc 1 says:audio0
+gambatte test/hwtests/sound/ch1_init_reset_sweep_counter_timing_12_dmg08_cgb04c_outaudio0.gbc 1 says:audio0
+gambatte test/hwtests/sound/ch1_init_reset_sweep_counter_timing_1_dmg08_cgb04c_outaudio1.gbc 1 says:audio1
+gambatte test/hwtests/sound/ch1_init_reset_sweep_counter_timing_2_dmg08_xoutaudio1lowpitch_cgb04c_outaudio1.gbc 1 says:audio1
+gambatte test/hwtests/sound/ch1_init_reset_sweep_counter_timing_3_dmg08_outaudio0_cgb04c_outaudio1.gbc 1 says:audio0
+gambatte test/hwtests/sound/ch1_init_reset_sweep_counter_timing_4_dmg08_outaudio1_cgb04c_outaudio0.gbc 1 says:audio1
+gambatte test/hwtests/sound/ch1_init_reset_sweep_counter_timing_5_dmg08_xoutaudio1lowpitch_cgb04c_outaudio0.gbc 1 says:audio1
+gambatte test/hwtests/sound/ch1_init_reset_sweep_counter_timing_6_dmg08_cgb04c_outaudio0.gbc 1 says:audio0
+gambatte test/hwtests/sound/ch1_init_reset_sweep_counter_timing_7_dmg08_cgb04c_outaudio1.gbc 1 says:audio1
+gambatte test/hwtests/sound/ch1_init_reset_sweep_counter_timing_8_dmg08_outaudio1_cgb_xoutaudio1lowpitch.gbc 1 says:audio1
+gambatte test/hwtests/sound/ch1_init_reset_sweep_counter_timing_9_dmg08_outaudio1_cgb04c_outaudio0.gbc 1 says:audio1
+gambatte test/hwtests/sound/ch1_init_reset_sweep_counter_timing_nr52_1_dmg08_cgb04c_out1.gbc 1 says:out1
+gambatte test/hwtests/sound/ch1_init_reset_sweep_counter_timing_nr52_2_dmg08_out0_cgb04c_out1.gbc 1 says:out0
+gambatte test/hwtests/sound/ch1_init_reset_sweep_counter_timing_nr52_3_dmg08_out0_cgb04c_out1.gbc 1 says:out0
+gambatte test/hwtests/sound/ch1_init_reset_sweep_counter_timing_nr52_4_dmg08_cgb04c_out0.gbc 1 says:out0
+gambatte test/hwtests/sound/ch1_late_div_write_nr52_1a_dmg08_cgb04c_outF1.gbc 1 says:outF1
+gambatte test/hwtests/sound/ch1_late_div_write_nr52_1b_dmg08_cgb04c_outF0.gbc 1 says:outF0
+gambatte test/hwtests/sound/ch1_late_div_write_nr52_2a_dmg08_cgb04c_outF1.gbc 1 says:outF1
+gambatte test/hwtests/sound/ch1_late_div_write_nr52_2b_dmg08_cgb04c_outF0.gbc 1 says:outF0
+gambatte test/hwtests/sound/ch2_div_write_reset_length_counter_timing_nr52_1_dmg08_cgb04c_outF2.gbc 1 says:outF2
+gambatte test/hwtests/sound/ch2_div_write_reset_length_counter_timing_nr52_2_dmg08_cgb04c_outF0.gbc 1 says:outF0
+gambatte test/hwtests/sound/ch2_init_env_counter_timing_1_dmg08_cgb04c_outaudio0.gbc 1 says:audio0
+gambatte test/hwtests/sound/ch2_init_env_counter_timing_2_dmg08_outaudio1_cgb04c_outaudio0.gbc 1 says:audio1
+gambatte test/hwtests/sound/ch2_init_env_counter_timing_3_dmg08_outaudio1_cgb04c_outaudio0.gbc 1 says:audio1
+gambatte test/hwtests/sound/ch2_init_env_counter_timing_4_dmg08_cgb04c_outaudio1.gbc 1 says:audio1
+gambatte test/hwtests/sound/ch2_init_pos_1_dmg08_cgb04c_outaudio0.gbc 1 says:audio0
+gambatte test/hwtests/sound/ch2_init_pos_2_dmg08_cgb04c_outaudio0.gbc 1 says:audio0
+gambatte test/hwtests/sound/ch2_init_reset_env_counter_timing_10_dmg08_outaudio1_cgb04c_outaudio0.gbc 1 says:audio1
+gambatte test/hwtests/sound/ch2_init_reset_env_counter_timing_11_dmg08_outaudio0_cgb04c_outaudio1.gbc 1 says:audio0
+gambatte test/hwtests/sound/ch2_init_reset_env_counter_timing_12_dmg08_cgb04c_outaudio1.gbc 1 says:audio1
+gambatte test/hwtests/sound/ch2_init_reset_env_counter_timing_13_dmg08_cgb04c_outaudio0.gbc 1 says:audio0
+gambatte test/hwtests/sound/ch2_init_reset_env_counter_timing_14_dmg08_outaudio0_cgb04c_outaudio1.gbc 1 says:audio0
+gambatte test/hwtests/sound/ch2_init_reset_env_counter_timing_15_dmg08_outaudio1_cgb04c_outaudio0.gbc 1 says:audio1
+gambatte test/hwtests/sound/ch2_init_reset_env_counter_timing_16_dmg08_cgb04c_outaudio1.gbc 1 says:audio1
+gambatte test/hwtests/sound/ch2_init_reset_env_counter_timing_1_dmg08_cgb04c_outaudio0.gbc 1 says:audio0
+gambatte test/hwtests/sound/ch2_init_reset_env_counter_timing_2_dmg08_outaudio1_cgb04c_outaudio0.gbc 1 says:audio1
+gambatte test/hwtests/sound/ch2_init_reset_env_counter_timing_3_dmg08_cgb04c_outaudio0.gbc 1 says:audio0
+gambatte test/hwtests/sound/ch2_init_reset_env_counter_timing_4_dmg08_outaudio0_cgb04c_outaudio1.gbc 1 says:audio0
+gambatte test/hwtests/sound/ch2_init_reset_env_counter_timing_5_dmg08_outaudio0_cgb04c_outaudio1.gbc 1 says:audio0
+gambatte test/hwtests/sound/ch2_init_reset_env_counter_timing_6_dmg08_cgb04c_outaudio1.gbc 1 says:audio1
+gambatte test/hwtests/sound/ch2_init_reset_env_counter_timing_7_dmg08_outaudio1_cgb04c_outaudio0.gbc 1 says:audio1
+gambatte test/hwtests/sound/ch2_init_reset_env_counter_timing_8_dmg08_cgb04c_outaudio1.gbc 1 says:audio1
+gambatte test/hwtests/sound/ch2_init_reset_env_counter_timing_9_dmg08_cgb04c_outaudio0.gbc 1 says:audio0
+gambatte test/hwtests/sound/ch2_init_reset_length_counter_timing_1_dmg08_cgb04c_outaudio1.gbc 1 says:audio1
+gambatte test/hwtests/sound/ch2_init_reset_length_counter_timing_2_dmg08_outaudio0_cgb04c_outaudio1.gbc 1 says:audio0
+gambatte test/hwtests/sound/ch2_init_reset_length_counter_timing_3_dmg08_outaudio1_cgb04c_outaudio0.gbc 1 says:audio1
+gambatte test/hwtests/sound/ch2_init_reset_length_counter_timing_4_dmg08_cgb04c_outaudio0.gbc 1 says:audio0
+gambatte test/hwtests/sound/ch2_init_reset_length_counter_timing_5_dmg08_cgb04c_outaudio1.gbc 1 says:audio1
+gambatte test/hwtests/sound/ch2_init_reset_length_counter_timing_6_dmg08_outaudio1_cgb04c_outaudio0.gbc 1 says:audio1
+gambatte test/hwtests/sound/ch2_init_reset_length_counter_timing_7_dmg08_outaudio0_cgb04c_outaudio1.gbc 1 says:audio0
+gambatte test/hwtests/sound/ch2_init_reset_length_counter_timing_8_dmg08_cgb04c_outaudio0.gbc 1 says:audio0
+gambatte test/hwtests/sound/ch2_init_reset_length_counter_timing_nr52_1_dmg08_out2_cgb04c_out0.gbc 1 says:out2
+gambatte test/hwtests/sound/ch2_init_reset_length_counter_timing_nr52_2_dmg08_cgb04c_out0.gbc 1 says:out0
+gambatte test/hwtests/sound/ch2_init_reset_length_counter_timing_nr52_3_dmg08_cgb04c_out2.gbc 1 says:out2
+gambatte test/hwtests/sound/ch2_init_reset_length_counter_timing_nr52_4_dmg08_out2_cgb04c_out0.gbc 1 says:out2
+gambatte test/hwtests/sound/ch2_late_div_write_nr52_1a_dmg08_cgb04c_outF2.gbc 1 says:outF2
+gambatte test/hwtests/sound/ch2_late_div_write_nr52_1b_dmg08_cgb04c_outF0.gbc 1 says:outF0
+gambatte test/hwtests/sound/ch2_late_div_write_nr52_2a_dmg08_cgb04c_outF2.gbc 1 says:outF2
+gambatte test/hwtests/sound/ch2_late_div_write_nr52_2b_dmg08_cgb04c_outF0.gbc 1 says:outF0
+gambatte test/hwtests/sound/ch2_late_reset_nr52_1a_dmg08_cgb04c_out2.gbc 1 says:out2
+gambatte test/hwtests/sound/ch2_late_reset_nr52_1b_dmg08_cgb04c_out0.gbc 1 says:out0
+gambatte test/hwtests/sound/ch2_late_reset_nr52_2a_dmg08_cgb04c_out2.gbc 1 says:out2
+gambatte test/hwtests/sound/ch2_late_reset_nr52_2b_dmg08_cgb04c_out0.gbc 1 says:out0
+gambatte test/hwtests/sound/ch3_div_write_reset_length_counter_timing_nr52_1_dmg08_cgb04c_outF4.gbc 1 says:outF4
+gambatte test/hwtests/sound/ch3_div_write_reset_length_counter_timing_nr52_2_dmg08_cgb04c_outF0.gbc 1 says:outF0
+gambatte test/hwtests/sound/ch3_late_div_write_nr52_1a_dmg08_cgb04c_outF4.gbc 1 says:outF4
+gambatte test/hwtests/sound/ch3_late_div_write_nr52_1b_dmg08_cgb04c_outF0.gbc 1 says:outF0
+gambatte test/hwtests/sound/ch3_late_div_write_nr52_2a_dmg08_cgb04c_outF4.gbc 1 says:outF4
+gambatte test/hwtests/sound/ch3_late_div_write_nr52_2b_dmg08_cgb04c_outF0.gbc 1 says:outF0
+gambatte test/hwtests/sound/ch3_reset_nr4init_freq7fd_read_ff30_1_dmg08_cgb04c_out10.gbc 1 says:out10
+gambatte test/hwtests/sound/ch3_reset_nr4init_freq7fd_read_ff30_2_dmg08_outFF_cgb04c_out10.gbc 1 says:outFF
+gambatte test/hwtests/sound/ch3_reset_nr4init_freq7fd_read_ff30_3_dmg08_outFF_cgb04c_out32.gbc 1 says:outFF
+gambatte test/hwtests/sound/ch3_reset_nr4init_freq7fd_read_ff30_4_dmg08_cgb04c_out32.gbc 1 says:out32
+gambatte test/hwtests/sound/ch3_reset_nr4init_freq7fd_write_ff30_1_dmg08_cgb04c_out32.gbc 1 says:out32
+gambatte test/hwtests/sound/ch3_reset_nr4init_freq7fd_write_ff30_2_dmg08_out32_cgb04c_out00.gbc 1 says:out32
+gambatte test/hwtests/sound/ch3_reset_nr4init_freq7fd_write_ff30_3_dmg08_cgb04c_out00.gbc 1 says:out00
+gambatte test/hwtests/sound/ch3_reset_nr4init_freq7fd_write_ff30_4_dmg08_out32_cgb04c_out00.gbc 1 says:out32
+gambatte test/hwtests/sound/ch3_reset_nr4init_freq7fe_read_ff30_1_dmg08_outFF_cgb04c_out10.gbc 1 says:outFF
+gambatte test/hwtests/sound/ch3_reset_nr4init_freq7fe_read_ff30_2_dmg08_outFF_cgb04c_out32.gbc 1 says:outFF
+gambatte test/hwtests/sound/ch3_reset_nr4init_freq7fe_read_ff30_3_dmg08_outFF_cgb04c_out32.gbc 1 says:outFF
+gambatte test/hwtests/sound/ch3_reset_nr4init_freq7fe_read_ff30_4_dmg08_outFF_cgb04c_out54.gbc 1 says:outFF
+gambatte test/hwtests/sound/ch3_reset_nr4init_freq7ff_read_ff30_1_dmg08_cgb04c_out32.gbc 1 says:out32
+gambatte test/hwtests/sound/ch3_reset_nr4init_freq7ff_read_ff30_2_dmg08_cgb04c_out54.gbc 1 says:out54
+gambatte test/hwtests/sound/ch4_div_write_reset_length_counter_timing_nr52_1_dmg08_cgb04c_outF8.gbc 1 says:outF8
+gambatte test/hwtests/sound/ch4_div_write_reset_length_counter_timing_nr52_2_dmg08_cgb04c_outF0.gbc 1 says:outF0
+gambatte test/hwtests/sound/ch4_late_div_write_nr52_1a_dmg08_cgb04c_outF8.gbc 1 says:outF8
+gambatte test/hwtests/sound/ch4_late_div_write_nr52_1b_dmg08_cgb04c_outF0.gbc 1 says:outF0
+gambatte test/hwtests/sound/ch4_late_div_write_nr52_2a_dmg08_cgb04c_outF8.gbc 1 says:outF8
+gambatte test/hwtests/sound/ch4_late_div_write_nr52_2b_dmg08_cgb04c_outF0.gbc 1 says:outF0

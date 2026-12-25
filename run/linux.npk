@@ -11,6 +11,8 @@
 
 mod:linux;
 
+use "../.nitpick/lib/nstr.npk".{nstr_starts_with};
+
 pub error:NameTooLong;
 
 fixed int64:SYS_RT_SIGPROCMASK = 14i64;
@@ -30,6 +32,19 @@ fixed int64:PROMPT = 80800hexi64;
 fixed int64:A_SECOND = 1000000000i64;
 
 func:descriptor = OwnedFd(int64:n) never fails { pass own_fd((n =>! int32) =>! fd); };
+
+// --- the environment ---------------------------------------------------------------------------
+
+// What a variable is set to, or nothing.
+pub func:variable = string(string:name) {
+    string:prefix = name + "=";
+    cstring[]:all = environ();
+    for (int64:i in 0i64...all.len) {
+        string:one = string_from_bytes(all[i].ptr, all[i].len);
+        if (raw nstr_starts_with(one, prefix)) { pass relay string_slice(one, prefix.len, one.len); }
+    }
+    pass "";
+};
 
 // --- a socket ------------------------------------------------------------------------------
 

@@ -5,11 +5,12 @@
 #   scripts/window.sh [PLAYER [PARTS]]
 #
 # PLAYER is build/play unless named, and PARTS are all of them: picture, buttons, speed,
-# saves, refusals, steps and manager. It needs Xvfb, xdotool, xauth and ImageMagick, and the
+# saves, refusals, steps, manager, sound and trouble. It needs Xvfb, xdotool, xauth and ImageMagick, and the
 # assembler that scripts/fetch-roms.sh gets, for a small ROM of our own that writes down
 # every change of the buttons in its RAM. With strace it also cuts the player off at each
-# step of writing a save, with setxkbmap it tries a keyboard with two layouts, and with
-# openbox what takes a window manager. Without those three it skips that, and says so.
+# step of writing a save, with setxkbmap it tries a keyboard with two layouts, with openbox
+# what takes a window manager, and with Python 3 the sound, on a sound server that isn't one
+# but writes down what would be heard. Without those four it skips that, and says so.
 #
 # Exits with 0 when everything that ran passed, 1 when something didn't, and 3 when what it
 # needs isn't here.
@@ -22,6 +23,10 @@ if [ "${1:-}" = --part ]; then part=$2; shift 2; fi
 
 player=$PWD/${1:-build/play}
 [ -x "$player" ] || die "$player isn't built: scripts/build.sh run/play.npk"
+# Unoptimised, a Game Boy's second can take more than one of ours. So it's given three times as
+# long where a game has to get somewhere, and isn't asked to keep time.
+case $player in *.O0) slow=3 ;; *) slow=1 ;; esac
+nap() { sleep "$(awk "BEGIN { print $1 * $slow }")"; }
 for tool in Xvfb xdotool xauth import compare; do
     command -v $tool >/dev/null 2>&1 || { say "$tool isn't here, so the window can't be tested"; exit 3; }
 done
@@ -29,6 +34,7 @@ if [ -n "${RGBDS:-}" ]; then PATH=$(cd "$RGBDS" && pwd):$PATH
 elif [ -d tests/vendor/rgbds/bin ]; then PATH=$PWD/tests/vendor/rgbds/bin:$PATH; fi
 command -v rgbasm >/dev/null 2>&1 || { say "rgbasm isn't here, so the window can't be tested"; exit 3; }
 
+root=$PWD
 acid=$PWD/tests/vendor/acid2
 if [ -z "$part" ]; then
     rm -rf build/window
@@ -39,14 +45,20 @@ if [ -z "$part" ]; then
         rgblink -o build/window/$name.gb build/window/$name.o
         rgbfix -f hg -m 0x10 -r 3 -p 0xFF -t PAD build/window/$name.gb
     done
-    # Each has a display and a folder of its own, so they can run side by side.
-    jobs=
-    parts=${2:-picture buttons speed saves refusals steps manager}
-    for name in $parts; do
-        scripts/window.sh --part $name "${1:-build/play}" > build/window/$name.txt 2>&1 & jobs="$jobs $!"
-    done
+    # Each has a display and a folder of its own, so they can run side by side. The two that listen
+    # come after the others: a sound card won't wait, and a busy computer can keep a player from its
+    # turn for the few hundredths of a second that are in hand.
+    parts=${2:-picture buttons speed saves refusals steps manager sound trouble}
     failed=0
-    for job in $jobs; do wait "$job" || failed=1; done
+    for listening in no yes; do
+        jobs=
+        for name in $parts; do
+            case $name in sound | trouble) is=yes ;; *) is=no ;; esac
+            [ $is = $listening ] || continue
+            scripts/window.sh --part $name "${1:-build/play}" > build/window/$name.txt 2>&1 & jobs="$jobs $!"
+        done
+        for job in $jobs; do wait "$job" || failed=1; done
+    done
     for name in $parts; do sed "s/^/$name: /" build/window/$name.txt; done
     exit $failed
 fi
@@ -54,10 +66,15 @@ work=$PWD/build/window/$part
 mkdir -p "$work"
 cp build/window/*.gb roms/carbon-core/carbon-core.gb "$work/"
 cd "$work"
+# Nobody listens. Whoever runs this has a sound card, maybe, and it isn't for these.
+PULSE_SERVER=unix:$work/nobody.socket
+export PULSE_SERVER
 
 server=
 manager=
+sounds=
 stop() {
+    for one in $sounds; do kill "$one" 2>/dev/null || true; done
     [ -z "$manager" ] || kill "$manager" 2>/dev/null || true
     [ -z "$server" ] || kill "$server" 2>/dev/null || true
 }
@@ -157,9 +174,9 @@ part_picture() {
     begin carbon-core.gb --scale 4
     sleep 0.5
     press Return
-    sleep 1.5
-    xdotool keydown Right; sleep 0.5; xdotool keydown x; sleep 0.3
-    press p; sleep 0.1; press F12; sleep 0.3
+    nap 1.5
+    xdotool keydown Right; nap 0.5; xdotool keydown x; nap 0.3
+    press p; nap 0.1; press F12; nap 0.3
     xdotool keyup x; xdotool keyup Right
     check "a game in motion, against the frame that was drawn" shows 4 0 0 carbon-core-1.png
     check "and that's no empty screen" [ "$(convert carbon-core-1.png -format %k info:)" = 4 ]
@@ -263,7 +280,12 @@ part_buttons() {
 part_speed() {
     display 1280x1024x24
     begin busy.gb --scale 4 --seconds 10 --speed
-    sleep 7
+    # On a busy computer a player that never rests doesn't use much either, so it's looked at too.
+    asleep=0
+    for i in $(seq 70); do
+        case $(cat "/proc/$game/stat") in *") S "*) asleep=$((asleep + 1)) ;; esac
+        sleep 0.1
+    done
     worked=$(awk '{ print $14 + $15 }' "/proc/$game/stat")          # hundredths of a second
     finish
     # "597 frames, 597 of them shown. 10000 ms of a Game Boy's time in 10003 ms, late 0 times"
@@ -271,7 +293,9 @@ part_speed() {
     say "  $speed"
     check "ten seconds take ten seconds, to 1 in 200, and every frame is shown, or all but three" awk -v s="$speed" 'BEGIN {
         split(s, w, " "); off = w[15] - w[7]; exit !(w[7] >= 10000 && off <= 50 && off >= -50 && w[3] <= w[1] && w[3] >= w[1] - 3) }'
-    check "it sleeps when there's nothing to do, and took $worked hundredths of a second for seven" [ "$worked" -lt 350 ]
+    say "  asleep $asleep times of 70, and $worked hundredths of a second at work in seven"
+    check "it sleeps when there's nothing to do" [ "$asleep" -gt 35 ]
+    check "and takes less than half the time" [ "$worked" -lt 350 ]
 }
 
 part_saves() {
@@ -307,7 +331,7 @@ part_saves() {
     # And with no warning, what the game had saved a moment ago is there.
     was=$(starts pad.sav)
     begin pad.gb
-    sleep 1.5
+    nap 1.5
     kill -KILL "$game"
     finish 2>/dev/null
     check "a save outlives a crash" same "$(printf '%d' 0x"$(starts pad.sav)")" "$((0x$was + 1))"
@@ -321,7 +345,7 @@ part_saves() {
     finish
     kill -CONT $server
     check "it stops and saves while the display hangs" same "$(starts busy.sav) $status" "$(printf %02x $((0x$(starts pad.sav) + 1))) 0"
-    check "and wasn't held up by it" awk -v s="$(grep 'frames,' play.log)" 'BEGIN {
+    [ $slow != 1 ] || check "and wasn't held up by it" awk -v s="$(grep 'frames,' play.log)" 'BEGIN {
         split(s, w, " "); off = w[15] - w[7]; exit !(w[7] >= 1000 && w[1] > w[3] && off <= 50 && off >= -50) }'
     was=$(starts pad.sav)
     begin pad.gb
@@ -446,6 +470,133 @@ part_manager() {
     finish
     check "closing the window ends the game" same $status 0
     check "and saves it" same "$(changes pad.sav)" "10 00"
+}
+
+# --- sound
+
+# listen NAME [OPTIONS]: a sound server, whose socket is NAME.socket and recording NAME.raw.
+listen() {
+    name=$1; shift
+    rm -f "$name.socket"
+    python3 "$root/tests/sound/server.py" "$name.socket" "$name.raw" "$@" > "$name.said" 2>&1 & sounds="$sounds $!"
+    for i in $(seq 100); do [ ! -S "$name.socket" ] || break; sleep 0.05; done
+    [ -S "$name.socket" ] || die "the sound server didn't start; see $work/$name.said"
+}
+# hear NAME SECONDS [OPTIONS]: plays Carbon Core's title to it.
+hear() {
+    to=$1 long=$2; shift 2
+    cp carbon-core.gb "$to.gb"
+    PULSE_SERVER=unix:$work/$to.socket "$player" "$to.gb" --seconds "$long" --speed "$@" > "$to.log" 2>&1 ||
+        echo "it ended with $?" >> "$to.log"
+}
+# stretches NAME: what tests/sound/compare.py says of it.
+stretches() { python3 "$root/tests/sound/compare.py" "$1.raw" made.wav; }
+said() { tail -n 1 "$1.said" | tr ' ' '\n' | sed -n "s/^$2=//p"; }
+# on_time NAME: the game took as long as it should, to 1 in 200, and ended well.
+on_time() {
+    awk '{ print } /frames,/ { off = $15 - $7; ok = off <= $7 / 200 && off >= -$7 / 200 } / ended with / { ok = 0; exit } END { exit !ok }' "$1.log"
+}
+sound_begins() {
+    command -v python3 >/dev/null 2>&1 || { say "Python 3 isn't here, so the sound is SKIPPED"; return 1; }
+    maker=$(dirname "$player")/nitdmg
+    [ -x "$maker" ] || (cd "$root" && scripts/build.sh run/nitdmg.npk) || die "run/nitdmg.npk doesn't build"
+    "$maker" carbon-core.gb --seconds "$1" --sound made.wav > /dev/null || true
+    display 800x600x24
+}
+
+# Three sound cards at once: one that keeps this computer's time, and one each that's four in
+# a thousand too fast and too slow. In 25 seconds that's a tenth of a second, far more than
+# there is in hand, so whoever doesn't follow runs dry or falls behind.
+part_sound() {
+    sound_begins 26 || return 0
+    listen even; listen fast pace=4000; listen slow pace=-4000 chunk=1024
+    hear even 25 & a=$!
+    hear fast 25 & b=$!
+    hear slow 25 & c=$!
+    wait $a $b $c
+    sleep 0.2
+    for name in even fast slow; do
+        say "  $name: $(tail -n 1 $name.log)"
+        stretches $name > $name.heard
+        check "a card that's $name: all that's heard is as it was made, with no gap" \
+            awk '{ print } NR == 1 && $1 < 400 && $2 < 500 && $3 > 24000 { ok = 1 } END { exit !(ok && NR == 1) }' $name.heard
+        check "it never runs dry" same "$(said $name dry)" 0
+        check "nor has more in hand than 100 ms" [ "$(said $name most)" -lt 4800 ]
+        check "and the game keeps its time" on_time $name
+    done
+}
+
+# What can go wrong: with a server, and with whoever plays.
+part_trouble() {
+    sound_begins 13 || return 0
+    listen dies die=3; listen hangs hang=3; listen sleeps hang=3 wake=2; listen refuses refuse=1
+    listen confused nonsense=1; listen moves move=3; listen silent; listen paused; listen late
+    listen hurries hasty=1; listen ignores deaf=1; listen garbles garble=3; listen stammers torn=1
+    many=
+    for name in dies hangs sleeps moves hurries ignores garbles stammers refuses confused nobody; do hear $name 10 & many="$many $!"; done
+    hear silent 3 --silent & many="$many $!"
+
+    PULSE_SERVER=unix:$work/paused.socket
+    cp carbon-core.gb paused.gb
+    begin paused.gb --seconds 6
+    xdotool windowfocus "$window"                      # there are others
+    sleep 2.5; press p; sleep 1; press p
+    finish
+    check "after a pause the sound goes on where it stopped, and in between it dies away and comes up gently" \
+        awk '{ print } NR == 1 && $4 < 100 { ok = 1; over = $2 + $3 } NR == 2 && $2 >= over && $2 < over + 30 && $5 < 100 { ok++ } END { exit !(ok == 2 && NR == 2) }' <<EOF
+$(stretches paused)
+EOF
+    check "and the card has run dry only then" same "$(said paused dry)" 1
+
+    PULSE_SERVER=unix:$work/late.socket
+    cp carbon-core.gb late.gb
+    begin late.gb --seconds 6 --speed
+    sleep 2.5; kill -STOP "$game"; sleep 0.3; kill -CONT "$game"
+    finish
+    say "  $(tail -n 1 play.log)"
+    check "when the computer stops for a moment, the sound goes on after it" \
+        awk '{ print } NR == 1 { over = $2 + $3 } NR == 2 && $2 >= over && $2 < over + 30 && $3 > 2000 { ok = 1 } END { exit !(ok && NR == 2) }' <<EOF
+$(stretches late)
+EOF
+    check "and the player knows that the card ran dry" grep -q "dry 1 times" play.log
+    PULSE_SERVER=unix:$work/nobody.socket
+
+    wait $many
+    sleep 0.2
+    for name in dies hangs sleeps moves hurries ignores garbles stammers refuses confused nobody silent; do
+        check "a server that $name: the game keeps its time" on_time $name
+    done
+    for name in refuses confused nobody; do
+        check "a server that $name: the player says so, once" same "$(grep -c "so there's no sound" $name.log)" 1
+    done
+    for name in dies hangs sleeps moves stammers silent; do
+        check "a server that $name: that's no reason to say there's no sound" same "$(grep -c "so there's no sound" $name.log)" 0
+    done
+    check "after a server's end the next one is found" \
+        awk '{ print; all += $3 } END { exit !(NR >= 3 && all > 8000) }' <<EOF
+$(stretches dies)
+EOF
+    # The player looks again after two seconds, gives a silent server five, and leaves one that
+    # makes no sense at once.
+    for name in hurries:7000 ignores:4000 garbles:9000; do
+        check "a server that ${name%:*}: the player leaves it and finds the next" \
+            awk -v least=${name#*:} '{ print; all += $3 } END { exit !(all > least) }' <<EOF
+$(stretches ${name%:*})
+EOF
+    done
+    check "when a server's words come in pieces, nothing is lost" \
+        awk '{ print } END { exit !(NR == 1 && $3 > 9000) }' <<EOF
+$(stretches stammers)
+EOF
+    check "when a server changes to another card, nobody hears a thing" \
+        awk '{ print } END { exit !(NR == 1 && $3 > 9000) }' <<EOF
+$(stretches moves)
+EOF
+    check "when a server sleeps, what it missed is left out, and then the sound is in step again" \
+        awk '{ print } NR == 2 { ok = $2 > 4900 && $2 < 5300 && $2 + $3 > 9800 } END { exit !(ok && NR == 2) }' <<EOF
+$(stretches sleeps)
+EOF
+    check "--silent asks no server for anything" same "$(cat silent.said)" ""
 }
 
 part_$part

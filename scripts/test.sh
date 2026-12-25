@@ -1,8 +1,9 @@
 #!/bin/sh
 # Build everything and run every gate. This is the one command.
 #
-# It needs git, LLVM 20 (llc, opt, ld.lld), ImageMagick to compare pictures, Xvfb, xdotool
-# and xauth to play with nobody there and, for the proofs, z3. The first run fetches and builds the compiler, and fetches the
+# It needs git, LLVM 20 (llc, opt, ld.lld), ImageMagick to compare pictures, Python 3 for a
+# sound server that isn't one, Xvfb, xdotool and xauth to play with nobody there and, for the
+# proofs, z3. The first run fetches and builds the compiler, and fetches the
 # CPU's test set, about 180 MB, and the test ROMs. Those are built with two
 # assemblers, WLA DX and RGBDS: scripts/fetch-roms.sh says where they're looked for.
 set -eu
@@ -17,7 +18,7 @@ scripts/fetch-roms.sh || { [ $? = 3 ] || exit 1; have_all=0; }
 
 # Every program is built and run both ways: they must agree.
 jobs=
-for program in tests/cpu/sst tests/cpu/control tests/machine/parts run/nitdmg run/play; do
+for program in tests/cpu/sst tests/cpu/control tests/machine/parts tests/sound/sounds run/nitdmg run/play; do
     scripts/build.sh $program.npk & jobs="$jobs $!"
     scripts/build.sh $program.npk -O0 & jobs="$jobs $!"
 done
@@ -36,6 +37,8 @@ gate "the CPU's control behaviour, optimised" build/control
 gate "the CPU's control behaviour, unoptimised" build/control.O0
 gate "the parts around it, optimised" build/parts
 gate "the parts around it, unoptimised" build/parts.O0
+gate "what is heard, optimised" build/sounds
+gate "what is heard, unoptimised" build/sounds.O0
 gate "test ROMs, optimised" scripts/roms.sh build/nitdmg
 gate "test ROMs, unoptimised" scripts/roms.sh build/nitdmg.O0
 # Without its optimisations the machine is slower than a real one, so its speed isn't asked for.

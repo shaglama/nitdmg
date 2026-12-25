@@ -3,12 +3,14 @@
 # time, and see that a gate fails. A mutant that passes them all is a hole in the
 # tests. Run scripts/test.sh first; it fetches what this needs.
 #
-#   scripts/mutants.sh [cpu|machine|window [WORD]]
+#   scripts/mutants.sh [cpu|machine|sound|window [WORD]]
 #
 # tests/cpu/mutants.txt goes against the CPU's gates, tests/machine/mutants.txt
-# against the machine's own tests and the test ROMs, and tests/window/mutants.txt
-# against those of the window. All three, unless one is named.
-# With a WORD, only the lines that have it.
+# against the machine's own tests and the test ROMs, tests/sound/mutants.txt against
+# the sound's, and tests/window/mutants.txt against those of the window. All four,
+# unless one is named.
+# With a WORD, only the lines that have it. JOBS says how many go at once: all cores do, but
+# those that play a game are surer of themselves with fewer.
 set -eu
 . "$(dirname "$0")/common.sh"
 
@@ -20,7 +22,7 @@ if [ "${1:-}" = --one ]; then
     dir=$work/$2-$3
     mkdir -p "$dir/tests"
     cp -R src run scripts "$dir/"
-    cp -R tests/cpu tests/machine tests/roms tests/window tests/tally.npk "$dir/tests/"
+    cp -R tests/cpu tests/machine tests/roms tests/sound tests/window tests/tally.npk "$dir/tests/"
     ln -s "$PWD/tests/vendor" "$dir/tests/vendor"
     ln -s "$(cd .nitpick && pwd)" "$dir/.nitpick"
     ln -s "$PWD/roms" "$dir/roms"
@@ -54,7 +56,17 @@ if [ "${1:-}" = --one ]; then
         try tests/cpu/control "the CPU's own tests" "$dir/build/control"
         try tests/cpu/sst "the test set" "$dir/build/sst" tests/vendor/sm83/v1
     elif [ "$2" = window ]; then
-        try run/play "the window's tests" "$dir/scripts/window.sh"
+        try run/play "the window's tests" "$dir/scripts/window.sh" build/play \
+            "picture buttons speed saves refusals steps manager"
+    elif [ "$2" = sound ]; then
+        try tests/sound/sounds "the sound's own tests" "$dir/build/sounds"
+        case $file in
+            src/*)
+                for set in gambatte dmg_sound boot_hwio-dmgABCmgb; do
+                    try run/nitdmg "$set" "$dir/scripts/roms.sh" build/nitdmg "$set"
+                done ;;
+            *) try run/play "the window's tests of it" "$dir/scripts/window.sh" build/play "sound trouble" ;;
+        esac
     else
         try tests/machine/parts "the machine's own tests" "$dir/build/parts"
         for set in mealybug mooneye blargg rtc3test acid2; do
@@ -70,10 +82,10 @@ fi
 [ -d tests/vendor/sm83/v1 ] && [ -d tests/vendor/mooneye ] || die "run scripts/test.sh first"
 rm -rf build/mutants
 mkdir -p "$work"
-for list in ${1:-cpu machine window}; do
+for list in ${1:-cpu machine sound window}; do
     grep -n ' :: ' "tests/$list/mutants.txt" | grep -v '^[0-9]*:#' | grep -F -e "${2:-}" | cut -d: -f1 | sed "s/^/$list /"
 done > "$work/lines"
-xargs -r -P "$(nproc)" -n 2 scripts/mutants.sh --one < "$work/lines" | tee "$work/results.txt"
+xargs -r -P "${JOBS:-$(nproc)}" -n 2 scripts/mutants.sh --one < "$work/lines" | tee "$work/results.txt"
 all=$(wc -l < "$work/lines")
 caught=$(grep -c '^caught' "$work/results.txt" || true)
 say "$caught of $all mutants caught"

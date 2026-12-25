@@ -213,16 +213,6 @@ pub func:x_atom = uint32(X->:x, string:name) {
 
 // --- where the display is, and the key to it --------------------------------------------------------
 
-func:variable = string(string:name) {
-    string:prefix = name + "=";
-    cstring[]:all = environ();
-    for (int64:i in 0i64...all.len) {
-        string:one = string_from_bytes(all[i].ptr, all[i].len);
-        if (raw nstr_starts_with(one, prefix)) { pass relay string_slice(one, prefix.len, one.len); }
-    }
-    pass "";
-};
-
 // The digits of ":0" or "unix:0.0": which of this computer's displays it is.
 func:display_number = string(string:display) {
     int64:from = 0i64;

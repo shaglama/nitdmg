@@ -1,0 +1,249 @@
+// The APU: the sound's registers, the sequencer that moves lengths, envelopes and the
+// slide, and the mixer.
+//
+// Four channels each give a number from 0 to 15 to a converter of their own, which makes a
+// voltage of it. The mixer adds those up for the left and the right, as NR51 says, and NR50
+// sets how loud each side is. samples.npk makes of the two what a sound card can play.
+//
+// THE SEQUENCER HAS NO CLOCK OF ITS OWN. Like TIMA it counts the falls of a bit of the
+// timer's counter, 512 a second, so a write to DIV can move it too.
+//
+// Written from the Pan Docs ("Audio Registers", "Audio details") and from what Blargg's
+// `dmg_sound` tests say in their source.
+
+mod:apu;
+
+use "./channel.npk".*;
+use "./noise.npk".*;
+use "./samples.npk".*;
+use "./square.npk".*;
+use "./wave.npk".*;
+
+Rules<uint8>:Eighth = { $ <= 7u8 };
+
+// The bit of the timer's counter whose falls the sequencer counts.
+pub fixed uint16:SEQUENCER_BIT = 1000hexu16;
+
+pub struct:Apu = {
+    bool:awake;                           // NR52's bit 7
+    uint8:volume;                       // NR50
+    uint8:panning;                      // NR51
+    Square:one;
+    Square:two;
+    Wave:wave;
+    Noise:noise;
+    limit<Eighth> uint8:step;           // the sequencer's next one
+    bool:idle;                          // but the bit has to fall once more before that
+    Samples:samples;
+};
+
+// The registers as the DMG's boot ROM leaves them: channel 1 is still on after the chime, and
+// has faded to nothing.
+pub func:apu_after_boot = Apu() never fails {
+    Apu:a = Apu{
+        awake: true, volume: 77hexu8, panning: 0F3hexu8,
+        one: raw square_new(), two: raw square_new(), wave: raw wave_new(), noise: raw noise_new(),
+        step: 1u8, idle: false, samples: raw samples_new()
+    };
+    a.one.duty = 2u8;
+    a.one.envelope.set = 0F3hexu8;
+    a.one.period = 7C1hexu16;
+    a.one.left = 7i64;
+    a.one.at = 2u8;
+    a.one.playing = true;
+    drop mix(@a);
+    drop samples_settle(@a.samples);
+    pass a;
+};
+
+// --- the mixer -------------------------------------------------------------------------------
+
+// A converter turns 0 into its highest voltage and 15 into its lowest, evenly around none.
+func:voltage = int64(uint8:level) pure never fails { pass 15i64 -% 2i64 *% (level => int64); };
+
+func:mix = NIL(Apu->:a) never fails {
+    if (!a.samples.wanted) { pass NIL; }
+    int64[4]:channels = [];
+    bool:first = raw envelope_powered(@a.one.envelope);
+    bool:second = raw envelope_powered(@a.two.envelope);
+    bool:fourth = raw envelope_powered(@a.noise.envelope);
+    if (first) { channels[0i64] = raw voltage(raw square_level(@a.one)); }
+    if (second) { channels[1i64] = raw voltage(raw square_level(@a.two)); }
+    if (a.wave.powered) { channels[2i64] = raw voltage(raw wave_level(@a.wave)); }
+    if (fourth) { channels[3i64] = raw voltage(raw noise_level(@a.noise)); }
+    int64:left = 0i64;
+    int64:right = 0i64;
+    for (uint8:i in 0u8..3u8) {
+        if ((a.panning & (10hexu8 << i)) != 0u8) { left = left +% channels[i => int64]; }
+        if ((a.panning & (1u8 << i)) != 0u8) { right = right +% channels[i => int64]; }
+    }
+    left = left *% (((a.volume >> 4u8) & 7u8) => int64) +% left;
+    right = right *% ((a.volume & 7u8) => int64) +% right;
+    pass raw samples_level(@a.samples, left, right, first || second || fourth || a.wave.powered);
+};
+
+// Somebody wants the samples from now on, this many M-cycles after power-on. They fall on the
+// same moments as if they'd been made all along.
+pub func:apu_listen = NIL(Apu->:a, int64:cycles) never fails {
+    a.samples.wanted = true;
+    drop mix(a);
+    pass raw samples_start(@a.samples, cycles);
+};
+
+// --- time ------------------------------------------------------------------------------------
+
+// One step of the sequencer: the bit it watches has fallen.
+pub func:apu_sequence = NIL(Apu->:a) never fails {
+    if (!a.awake) { pass NIL; }
+    if (a.idle) { a.idle = false; pass NIL; }
+    uint8:step = a.step;
+    a.step = (step +% 1u8) & 7u8;
+    if ((step & 1u8) == 0u8) {
+        if (raw length_step(@a.one.length)) { a.one.playing = false; }
+        if (raw length_step(@a.two.length)) { a.two.playing = false; }
+        if (raw length_step(@a.wave.length)) { a.wave.playing = false; }
+        if (raw length_step(@a.noise.length)) { a.noise.playing = false; }
+    }
+    if ((step & 3u8) == 2u8) { drop square_slide_step(@a.one); }
+    if (step == 7u8) {
+        drop envelope_step(@a.one.envelope);
+        drop envelope_step(@a.two.envelope);
+        drop envelope_step(@a.noise.envelope);
+    }
+    pass raw mix(a);
+};
+
+// One M-cycle. Channel 3 goes twice as fast as the others.
+pub func:apu_tick = NIL(Apu->:a) never fails {
+    if (a.awake) {
+        bool:one = raw square_tick(@a.one);
+        bool:two = raw square_tick(@a.two);
+        bool:noise = raw noise_tick(@a.noise);
+        bool:wave = raw wave_tick(@a.wave);
+        if (one || two || noise || wave) { drop mix(a); }
+    }
+    drop samples_tick(@a.samples);
+    if (a.awake && raw wave_tick(@a.wave)) { drop mix(a); }
+    pass raw samples_tick(@a.samples);
+};
+
+// --- the registers ---------------------------------------------------------------------------
+
+func:timed = uint8(Length->:l) never fails { pass is (l.counts) : 0FFhexu8 : 0BFhexu8; };
+
+// Bits that can't be read, and registers that can't, read 1.
+pub func:apu_read = uint8(Apu->:a, uint16:addr) never fails {
+    pick (addr) {
+        (0FF10hex) { pass 80hexu8 | a.one.slide; },
+        (0FF11hex) { pass (a.one.duty << 6u8) | 3Fhexu8; },
+        (0FF12hex) { pass a.one.envelope.set; },
+        (0FF14hex) { pass raw timed(@a.one.length); },
+        (0FF16hex) { pass (a.two.duty << 6u8) | 3Fhexu8; },
+        (0FF17hex) { pass a.two.envelope.set; },
+        (0FF19hex) { pass raw timed(@a.two.length); },
+        (0FF1Ahex) { pass is (a.wave.powered) : 0FFhexu8 : 7Fhexu8; },
+        (0FF1Chex) { pass 9Fhexu8 | (a.wave.loudness << 5u8); },
+        (0FF1Ehex) { pass raw timed(@a.wave.length); },
+        (0FF21hex) { pass a.noise.envelope.set; },
+        (0FF22hex) { pass a.noise.speed; },
+        (0FF23hex) { pass raw timed(@a.noise.length); },
+        (0FF24hex) { pass a.volume; },
+        (0FF25hex) { pass a.panning; },
+        (0FF26hex) {
+            pass 70hexu8 | (is (a.awake) : 80hexu8 : 0u8)
+                | (is (a.one.playing) : 1u8 : 0u8) | (is (a.two.playing) : 2u8 : 0u8)
+                | (is (a.wave.playing) : 4u8 : 0u8) | (is (a.noise.playing) : 8u8 : 0u8);
+        },
+        (0FF30hex..0FF3Fhex) { pass raw wave_ram_read(@a.wave, (addr & 0Fhexu16) =>! uint8); },
+        (*) { pass 0FFhexu8; }
+    }
+};
+
+// Off, every register is 0 and stays 0. On a DMG the lengths outlive it, and so does the
+// wave RAM.
+func:switch_off = NIL(Apu->:a) never fails {
+    int64:one = a.one.length.left;
+    int64:two = a.two.length.left;
+    int64:wave = a.wave.length.left;
+    int64:noise = a.noise.length.left;
+    uint8[16]:ram = a.wave.ram;
+    a.awake = false;
+    a.volume = 0u8;
+    a.panning = 0u8;
+    a.one = raw square_new();
+    a.two = raw square_new();
+    a.wave = raw wave_new();
+    a.noise = raw noise_new();
+    if (one >= 0i64 && one <= 256i64) { a.one.length.left = one; }
+    if (two >= 0i64 && two <= 256i64) { a.two.length.left = two; }
+    if (wave >= 0i64 && wave <= 256i64) { a.wave.length.left = wave; }
+    if (noise >= 0i64 && noise <= 256i64) { a.noise.length.left = noise; }
+    a.wave.ram = ram;
+    pass NIL;
+};
+
+// If the sound goes on while the bit that the sequencer watches is set, its first fall doesn't
+// count.
+func:power_write = NIL(Apu->:a, uint8:v, uint16:counter) never fails {
+    bool:wake = (v & 80hexu8) != 0u8;
+    if (a.awake && !wake) { drop switch_off(a); }
+    if (!a.awake && wake) {
+        a.awake = true;
+        a.step = 0u8;
+        a.idle = ((counter +% 4u16) & SEQUENCER_BIT) != 0u16;
+    }
+    pass NIL;
+};
+
+// What can be written with the sound off: whether it's on and, on a DMG, the lengths.
+func:write_while_off = NIL(Apu->:a, uint16:addr, uint8:v, uint16:counter) never fails {
+    pick (addr) {
+        (0FF11hex) { drop length_load(@a.one.length, v); },
+        (0FF16hex) { drop length_load(@a.two.length, v); },
+        (0FF1Bhex) { drop length_load(@a.wave.length, v); },
+        (0FF20hex) { drop length_load(@a.noise.length, v); },
+        (0FF26hex) { drop power_write(a, v, counter); },
+        (*) { }
+    }
+    pass NIL;
+};
+
+func:write_while_on = NIL(Apu->:a, uint16:addr, uint8:v, uint16:counter) never fails {
+    // What the sequencer does next matters to a length and an envelope that are started now.
+    bool:between = (a.step & 1u8) == 1u8 || a.idle;
+    bool:falls = (counter & ~(counter +% 4u16) & SEQUENCER_BIT) != 0u16;
+    bool:soon = a.step == 7u8 || (a.step == 6u8 && falls);
+    bool:late = (a.step & 3u8) == 2u8 && falls;
+    pick (addr) {
+        (0FF10hex) { drop square_slide_write(@a.one, v); },
+        (0FF11hex) { drop square_length_write(@a.one, v); },
+        (0FF12hex) { drop square_envelope_write(@a.one, v); },
+        (0FF13hex) { drop square_period_write(@a.one, v); },
+        (0FF14hex) { drop square_control_write(@a.one, v, between, soon, late); },
+        (0FF16hex) { drop square_length_write(@a.two, v); },
+        (0FF17hex) { drop square_envelope_write(@a.two, v); },
+        (0FF18hex) { drop square_period_write(@a.two, v); },
+        (0FF19hex) { drop square_control_write(@a.two, v, between, soon, late); },
+        (0FF1Ahex) { drop wave_power_write(@a.wave, v); },
+        (0FF1Bhex) { drop length_load(@a.wave.length, v); },
+        (0FF1Chex) { a.wave.loudness = (v >> 5u8) & 3u8; },
+        (0FF1Dhex) { drop wave_period_write(@a.wave, v); },
+        (0FF1Ehex) { drop wave_control_write(@a.wave, v, between); },
+        (0FF20hex) { drop length_load(@a.noise.length, v); },
+        (0FF21hex) { drop noise_envelope_write(@a.noise, v); },
+        (0FF22hex) { a.noise.speed = v; },
+        (0FF23hex) { drop noise_control_write(@a.noise, v, between, soon); },
+        (0FF24hex) { a.volume = v; },
+        (0FF25hex) { a.panning = v; },
+        (0FF26hex) { drop power_write(a, v, counter); },
+        (*) { }
+    }
+    pass NIL;
+};
+
+pub func:apu_write = NIL(Apu->:a, uint16:addr, uint8:v, uint16:counter) never fails {
+    if (addr >= 0FF30hexu16) { drop wave_ram_write(@a.wave, (addr & 0Fhexu16) =>! uint8, v); }
+    else if (a.awake) { drop write_while_on(a, addr, v, counter); }
+    else { drop write_while_off(a, addr, v, counter); }
+    pass raw mix(a);
+};

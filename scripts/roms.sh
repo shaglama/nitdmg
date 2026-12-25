@@ -19,7 +19,7 @@ if [ "${1:-}" = --one ]; then
     shot=build/shots/$(printf '%s' "$set-$rom$keys" | tr -c 'A-Za-z0-9-' _).png
     code=0
     case $keys in @*) keys=$(cat "tests/roms/keys/${keys#@}.txt") ;; esac
-    run() { timeout 300 "$runner" "$from/$rom" --seconds "$seconds" "$@" > /dev/null 2>&1 || code=$?; }
+    run() { said=$(timeout 300 "$runner" "$from/$rom" --seconds "$seconds" "$@" 2>/dev/null) || code=$?; }
     case $expected in
         *.png)
             run --until breakpoint --shot "$shot"
@@ -33,6 +33,11 @@ if [ "${1:-}" = --one ]; then
             run --keys "$keys" --shot "$shot"
             if [ "$code" = 0 ] && [ "screen:$(sha256sum "$shot" | cut -d' ' -f1)" != "$expected" ]; then code=1; fi
             [ "$code" != 1 ] || got="the screen isn't the one on the list"
+            ;;
+        says:*)
+            run --until gambatte
+            case " $said" in *" ${expected#says:}"*) ;; *) code=1 ;; esac
+            [ "$code" != 1 ] || got="it says $said"
             ;;
         *) run --until "$set" ;;
     esac
@@ -50,17 +55,13 @@ if [ "${1:-}" = --one ]; then
         unfinished)
             if [ "$code" = 3 ]; then say "ok-cut $set"
             else say "FAILED $set $rom: it can't be done in $seconds seconds, but: $got"; fi ;;
-        part*)
-            if [ "$got" = pass ]; then say "FAILED $set $rom: it passes, and the list says it waits for $expected"
-            elif [ "$code" -gt 3 ]; then say "FAILED $set $rom: $got"
-            else say "waits for $expected: $set $rom"; fi ;;
         *)
             if [ "$got" = pass ]; then say "ok $set"; else say "FAILED $set $rom: $got"; fi ;;
     esac
     exit 0
 fi
 
-sets="ours blargg mooneye acid2 mealybug rtc3test"
+sets="ours blargg mooneye gambatte acid2 mealybug rtc3test"
 runner=${1:-build/nitdmg}
 word=${2:-}
 [ -x "$runner" ] || die "$runner isn't built: scripts/build.sh run/nitdmg.npk"
@@ -74,13 +75,11 @@ done
 xargs -P "$(nproc)" -L 1 scripts/roms.sh --one "$runner" < build/roms.list > build/roms.txt
 grep '^FAILED' build/roms.txt | sort || true
 for set in $sets; do
-    all=$(grep "^$set " build/roms.list | awk '$4 != "fail" && $4 != "unfinished" && $4 !~ /^part/' | wc -l)
+    all=$(grep "^$set " build/roms.list | awk '$4 != "fail" && $4 != "unfinished"' | wc -l)
     [ "$all" = 0 ] || say "$set: $(grep -c "^ok $set\$" build/roms.txt || true) of $all passed"
 done
 others=$(grep -c '^ok-fail' build/roms.txt || true)
 [ "$others" = 0 ] || say "$others made for other models failed, as they should"
 cut=$(grep -c '^ok-cut' build/roms.txt || true)
 [ "$cut" = 0 ] || say "$cut cut short, and seen to be"
-waiting=$(grep -c '^waits' build/roms.txt || true)
-[ "$waiting" = 0 ] || say "$waiting more waits for a later part, and doesn't pass yet"
 [ "$(wc -l < build/roms.txt)" = "$(wc -l < build/roms.list)" ] && ! grep -q '^FAILED' build/roms.txt
