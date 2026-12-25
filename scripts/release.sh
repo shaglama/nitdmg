@@ -1,0 +1,77 @@
+#!/bin/sh
+# Make the files of a release, from what's committed: scripts/release.sh VERSION
+#
+# They go to build/release/: an archive with both programs, the team's ROMs and the
+# licences, and SHA256SUMS.txt. The programs are the same, byte for byte, wherever they're
+# built with LLVM 20.1.8, and so is the archive, except where another gzip packs it differently.
+set -eu
+. "$(dirname "$0")/common.sh"
+
+[ $# = 1 ] || die "usage: scripts/release.sh VERSION"
+version=$1
+git diff --quiet HEAD || die "there are changes that aren't committed"
+
+# A program built before may be of other source.
+for program in play nitdmg; do scripts/build.sh run/$program.npk; done
+
+out=build/release
+name=nitdmg-$version-linux-x86_64
+[ ! -e "$out" ] || die "$out is there already; remove it first"
+mkdir -p "$out/files/$name"
+into=$out/files/$name
+cp build/play build/nitdmg LICENSE "$into/"
+cp .nitpick/LICENSE "$into/LICENSE-nitpick"
+for rom in $(git ls-files 'roms/*.gb'); do
+    mkdir -p "$into/$(dirname "$rom")"
+    cp "$rom" "$(dirname "$rom")/LICENSE" "$into/$(dirname "$rom")/"
+done
+cat > "$into/README.txt" <<EOF
+nitdmg $version: an emulator for the original Game Boy, written in Nitpick.
+https://github.com/shaglama/nitdmg
+
+
+To play Carbon Core, the game that comes with it:
+
+    ./play roms/carbon-core/carbon-core.gb
+
+  arrows                       the cross
+  X                            A
+  Z                            B
+  Enter                        START
+  Backspace, or right Shift    SELECT
+  P                            pause, and go on
+  F12                          save a picture beside the ROM
+  Escape                       end the game
+
+  --scale N    start with the picture N times a Game Boy's
+  --silent     no sound
+
+
+It needs 64-bit x86 Linux and an X11 display on the same computer. Desktops with Wayland
+nearly all have one, called Xwayland. The sound goes to PulseAudio or PipeWire. There's
+nothing else to install.
+
+A game that saves keeps its save beside the ROM: game.gb has game.sav.
+
+./nitdmg runs a ROM with no window, as fast as it goes:
+
+    ./nitdmg roms/carbon-core/carbon-core.gb --seconds 10 --shot screen.png
+
+
+nitdmg is under the MIT licence, in LICENSE. Both programs also hold parts of Nitpick's
+runtime and library, compiled from their unchanged source, under the Apache License 2.0,
+in LICENSE-nitpick. That source is https://github.com/alternative-intelligence-cp/nitpick
+at commit $NITPICK_COMMIT.
+Each ROM has its own licence beside it.
+
+Game Boy is a trademark of Nintendo. This project is not affiliated with or endorsed by
+Nintendo.
+EOF
+chmod 755 "$into/play" "$into/nitdmg"
+find "$into" -type f ! -name play ! -name nitdmg -exec chmod 644 {} +
+find "$into" -type d -exec chmod 755 {} +
+
+tar --format=ustar --sort=name --owner=0 --group=0 --numeric-owner --mtime="@$(git log -1 --format=%ct)" \
+    -C "$out/files" -cf - "$name" | gzip -9n > "$out/$name.tar.gz"
+rm -r "$out/files"
+(cd "$out" && sha256sum "$name.tar.gz" > SHA256SUMS.txt && cat SHA256SUMS.txt)

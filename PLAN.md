@@ -203,6 +203,6 @@ The new ROMs are Blargg's at the commit we had, and 142 from `pokemon-speedrunni
 
 **What only a person can judge:**
 
-- **How it sounds** on a real card and real speakers. Everything here was written down and compared, and nobody has listened yet.
+- **How it sounds** on a real card and real speakers. Everything here was written down and compared. Since then Carbon Core has been listened to on a real desktop, and it worked and sounded great. That's one desktop.
 - **How close the sound is to the picture.** By the figures it's some 40 ms behind, and a wireless headset adds far more of its own.
 - **A slow or busy computer.** The sound breaks off for a moment when a frame comes more than some 20 ms late.

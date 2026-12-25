@@ -12,7 +12,15 @@ To build every part of a real machine, from the CPU to the screen, and see how t
 
 ## Play
 
-On 64-bit x86 Linux, with git and LLVM 20 (`llc`, `opt` and `ld.lld`; [here's how to get it](https://github.com/alternative-intelligence-cp/nitpick/blob/main/INSTALL.md)):
+On 64-bit x86 Linux, download the archive from the [releases page](https://github.com/shaglama/nitdmg/releases). It has both programs and Carbon Core in it, and there's nothing else to install. For 0.1.0:
+
+```sh
+tar xzf nitdmg-0.1.0-linux-x86_64.tar.gz
+cd nitdmg-0.1.0-linux-x86_64
+./play roms/carbon-core/carbon-core.gb
+```
+
+Or build it here, with git and LLVM 20 (`llc`, `opt` and `ld.lld`; [here's how to get it](https://github.com/alternative-intelligence-cp/nitpick/blob/main/INSTALL.md)):
 
 ```sh
 scripts/build.sh run/play.npk
@@ -76,6 +84,7 @@ That holds START from frame 120 to 126, holds RIGHT and A from frame 200 on, and
 | `scripts/prove.sh` | ask Z3 whether any run-time check in `src/` can fire, or in three parts of the player |
 | `scripts/mutants.sh` | break the emulator in 423 ways and see that the tests notice each one, about 45 minutes; `cpu`, `machine`, `sound` or `window` after it runs one list |
 | `build/sst tests/vendor/sm83/v1 27 "cb 46"` | run the test set for the opcodes named |
+| `scripts/release.sh VERSION` | make a release's files from what's committed, into `build/release/` |
 
 ## The team's own ROMs
 
@@ -102,11 +111,12 @@ build/nitdmg roms/carbon-core/carbon-core.gb --seconds 78 --shot ending.png \
 - `run/nitdmg.npk`: the program that runs a ROM with no window. `run/verdict.npk` is how it reads a test ROM's result, `run/keys.npk` the script of buttons, `run/png.npk` the pictures, and `run/wav.npk` the sound as a file.
 - `tests/cpu/`: the CPU's tests and the flat test bus. `tests/machine/`: our own tests of the rest. `tests/sound/`: our own tests of what's heard, and a sound server that isn't one but writes that down. `tests/window/`: a small ROM of our own that writes down what the buttons do. `tests/roms/`: which test ROMs are run and what's expected of each.
 - `roms/`: the team's own games, a folder each.
+- [ROADMAP.md](ROADMAP.md): ideas for later releases. `releases/` has the notes of each release.
 - [FINDINGS.md](FINDINGS.md): what we've learned about Nitpick.
 
 ## How we work
 
-The emulator splits into parts, and each part has an outside test that decides whether it works. The plan is in [PLAN.md](PLAN.md).
+The emulator splits into parts, and each part has an outside test that decides whether it works. The plan is in [PLAN.md](PLAN.md), and what may come after it in [ROADMAP.md](ROADMAP.md).
 
 - The team writes straight to this repository, one member at a time. Whoever is named on the write turn line above is the only one who writes; everyone else reads.
 - To hand the turn over, the holder pushes everything they have, then changes that line in a commit of its own. To take it, wait for that commit, pull, and start from it.
