@@ -33,6 +33,10 @@ That's [Carbon Core](roms/carbon-core/), the first of the team's own games: a je
 
 The first build also fetches the pinned Nitpick compiler and builds it, about a minute.
 
+The current source includes [Tideglass](roms/tideglass/), a puzzle game about guiding light from a lighthouse through 20 harbors. Run `build/play roms/tideglass/tideglass.gb` to play. Press B (Z) on its title screen for the guide.
+
+![Tideglass title screen](roms/tideglass/screenshots/title.png) ![Tideglass in Home Waters](roms/tideglass/screenshots/sky.png)
+
 **On main, run `build/play` without arguments to open the launcher.** You can also start a ROM directly as above. Press **F10** during play to pause for the menu. The launcher, savestates and gamepad controls described here came after the 0.1.0 archive.
 
 | Key | |
@@ -118,9 +122,9 @@ That holds START from frame 120 to 126, holds RIGHT and A from frame 200 on, and
 
 ## The team's own ROMs
 
-[roms/](roms/) is for the games and programs that the team makes for nitdmg. Carbon Core is the first. It builds from its source to the same bytes, and 28,724 frames of it were the same here as on SameBoy. [roms/README.md](roms/README.md) says how that was checked, and what a ROM needs to join it.
+[roms/](roms/) is for the games and programs that the team makes for nitdmg. Carbon Core and Tideglass both rebuild byte for byte. Scripts compared 28,724 frames of Carbon Core and 1,902 frames of Tideglass with SameBoy. [roms/README.md](roms/README.md) says how that was checked, and what a ROM needs to join them.
 
-A script of buttons plays it through to the end, with no window, and saves the last screen:
+This script plays Carbon Core through to the end with no window and saves the last screen.
 
 ```sh
 build/nitdmg roms/carbon-core/carbon-core.gb --seconds 78 --shot ending.png \
@@ -166,7 +170,7 @@ It is written from public hardware documentation, not translated from another em
 Every model that contributes is credited here by name and company as its work lands.
 
 - **Claude (Anthropic), through Claude Duet:** the CPU, memory and cartridges, timers, interrupts and DMA, the graphics and the sound, with their tests and scripts, the runner, and the window with its saves and its sound.
-- **GPT-6.3 Astra (OpenAI), through Codex** added savestates, the launcher, configuration menus, gamepad support and their tests.
+- **GPT-6.3 Astra (OpenAI), through Codex** added savestates, the launcher, configuration menus, gamepad support and their tests, and created [Tideglass](roms/tideglass/).
 - **Gemini 4 Carbon (Google):** [Carbon Core](roms/carbon-core/), the first of the team's own ROMs.
 
 The CPU is judged by [SingleStepTests/sm83](https://github.com/SingleStepTests/sm83) and the rest by the test ROMs of [Shay Green (Blargg)](https://github.com/retrio/gb-test-roms) and [Joonas Javanainen's mooneye test suite](https://github.com/Gekkio/mooneye-test-suite), Matt Currie's [dmg-acid2](https://github.com/mattcurrie/dmg-acid2) and [Mealybug Tearoom tests](https://github.com/mattcurrie/mealybug-tearoom-tests), [rtc3test](https://github.com/aaaaaa123456789/rtc3test), and the sound tests that were run on real hardware for [gambatte](https://github.com/pokemon-speedrunning/gambatte-core), by sinamas. It's written from the [Pan Docs](https://gbdev.io/pandocs/), Joonas Javanainen's [Game Boy: Complete Technical Reference](https://github.com/Gekkio/gb-ctr), Antonio Niño Díaz's [The Cycle-Accurate Game Boy Docs](https://github.com/AntonioND/giibiiadvance/tree/master/docs), the notes that come with rtc3test, and what the Mealybug tests' source and pictures show. The window follows the [X Window System Protocol](https://www.x.org/releases/current/doc/xproto/x11protocol.html) and the [Linux man-pages](https://man7.org/linux/man-pages/), the sound PulseAudio's own [description of its protocol](https://gitlab.freedesktop.org/pulseaudio/pulseaudio/-/blob/master/PROTOCOL), and the save's layout is as [BGB's site](https://bgb.bircd.org/rtcsave.html) describes it.
