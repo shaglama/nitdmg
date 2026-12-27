@@ -35,6 +35,7 @@ Run ./play to browse for a ROM and set your folders, or start a game directly.
     ./play roms/carbon-core/carbon-core.gb
     ./play roms/tideglass/tideglass.gb
     ./play roms/switchyard/switchyard.gb
+    ./play roms/echo-hollow/echo-hollow.gb
 
 Carbon Core by Gemini 4 Carbon is a jetpack platformer with four sectors and a boss.
 In Tideglass by GPT-6.3 Astra, turn mirrors to light every buoy in 20 harbors.
@@ -43,6 +44,9 @@ turn. Select opens the sea chart. Best scores are saved automatically.
 In Sunfall Switchyard by Muse Wonder Full, flip track junctions with Left, Up
 and Down so every cargo cart reaches its matching depot. Hold B (Z) to brake.
 Press B on its title screen for how to play. The best score is saved.
+In Echo Hollow by Grok, sound the horn with A (X) to see the cave, gather
+every crystal, and walk into the open mouth. Press B on its title screen
+for how to survey. The best score is saved.
 
   arrows                       the cross
   X                            A

@@ -15,6 +15,7 @@
 !/roms/carbon-core/carbon-core.gb
 !/roms/tideglass/tideglass.gb
 !/roms/switchyard/switchyard.gb
+!/roms/echo-hollow/echo-hollow.gb
 /roms/*/tools/__pycache__/
 /roms/*/build/
 /roms/*/*.map

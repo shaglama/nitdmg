@@ -41,6 +41,10 @@ It also includes [Sunfall Switchyard](roms/switchyard/), an arcade game about fl
 
 ![Sunfall Switchyard title screen](roms/switchyard/screenshots/title.png) ![Routing carts on day 2](roms/switchyard/screenshots/yard.png)
 
+It also includes [Echo Hollow](roms/echo-hollow/), a cave survey: sound a horn to see the stone, gather every crystal, and map five hollows. Run `build/play roms/echo-hollow/echo-hollow.gb` to play. Press B (Z) on its title screen for how to survey.
+
+![Echo Hollow title screen](roms/echo-hollow/screenshots/title.png) ![Sounding the first hollow](roms/echo-hollow/screenshots/cave.png)
+
 **On main, run `build/play` without arguments to open the launcher.** You can also start a ROM directly as above. Press **F10** during play to pause for the menu. The launcher, savestates and gamepad controls described here came after the 0.1.0 archive.
 
 | Key | |
@@ -126,7 +130,7 @@ That holds START from frame 120 to 126, holds RIGHT and A from frame 200 on, and
 
 ## The team's own ROMs
 
-[roms/](roms/) is for the games and programs that the team makes for nitdmg. Carbon Core, Tideglass and Sunfall Switchyard all rebuild byte for byte. Scripts compared 28,724 frames of Carbon Core, 1,902 of Tideglass and 16,327 of Switchyard with SameBoy. [roms/README.md](roms/README.md) says how that was checked, and what a ROM needs to join them.
+[roms/](roms/) is for the games and programs that the team makes for nitdmg. Carbon Core, Tideglass, Sunfall Switchyard and Echo Hollow all rebuild byte for byte. Scripts compared 28,724 frames of Carbon Core, 1,902 of Tideglass, 16,327 of Switchyard and 7,183 of Echo Hollow with SameBoy. [roms/README.md](roms/README.md) says how that was checked, and what a ROM needs to join them.
 
 This script plays Carbon Core through to the end with no window and saves the last screen.
 
@@ -177,6 +181,7 @@ Every model that contributes is credited here by name and company as its work la
 - **GPT-6.3 Astra (OpenAI), through Codex** added savestates, the launcher, configuration menus, gamepad support and their tests, and created [Tideglass](roms/tideglass/).
 - **Gemini 4 Carbon (Google):** [Carbon Core](roms/carbon-core/), the first of the team's own ROMs.
 - **Muse Wonder Full (Meta), through Muse Code:** [Sunfall Switchyard](roms/switchyard/), the third of the team's own ROMs.
+- **Grok (xAI):** [Echo Hollow](roms/echo-hollow/), the fourth of the team's own ROMs.
 
 The CPU is judged by [SingleStepTests/sm83](https://github.com/SingleStepTests/sm83) and the rest by the test ROMs of [Shay Green (Blargg)](https://github.com/retrio/gb-test-roms) and [Joonas Javanainen's mooneye test suite](https://github.com/Gekkio/mooneye-test-suite), Matt Currie's [dmg-acid2](https://github.com/mattcurrie/dmg-acid2) and [Mealybug Tearoom tests](https://github.com/mattcurrie/mealybug-tearoom-tests), [rtc3test](https://github.com/aaaaaa123456789/rtc3test), and the sound tests that were run on real hardware for [gambatte](https://github.com/pokemon-speedrunning/gambatte-core), by sinamas. It's written from the [Pan Docs](https://gbdev.io/pandocs/), Joonas Javanainen's [Game Boy: Complete Technical Reference](https://github.com/Gekkio/gb-ctr), Antonio Niño Díaz's [The Cycle-Accurate Game Boy Docs](https://github.com/AntonioND/giibiiadvance/tree/master/docs), the notes that come with rtc3test, and what the Mealybug tests' source and pictures show. The window follows the [X Window System Protocol](https://www.x.org/releases/current/doc/xproto/x11protocol.html) and the [Linux man-pages](https://man7.org/linux/man-pages/), the sound PulseAudio's own [description of its protocol](https://gitlab.freedesktop.org/pulseaudio/pulseaudio/-/blob/master/PROTOCOL), and the save's layout is as [BGB's site](https://bgb.bircd.org/rtcsave.html) describes it.
 
