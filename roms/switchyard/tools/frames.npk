@@ -1,0 +1,47 @@
+// Test driver for the optional cross-emulator comparison and for the
+// scripted playthroughs in check.py. After each VBlank, write the raw
+// LCD and the first part of work RAM (shadow OAM, then the game state).
+mod:frames;
+
+use "../../../.nitpick/lib/nio.npk".*;
+use "../../../src/cpu.npk".*;
+use "../../../src/machine.npk".*;
+use "../../../src/cartridge.npk".*;
+use "../../../run/game.npk".*;
+use "../../../run/keys.npk".*;
+
+error:Broken;
+
+func:main = int32(cstring[]:argv) {
+    if (argv.len != 3i64) { exit 2i32; }
+    Cartridge:cart = load("switchyard.gb") ?! Broken;
+    Cpu:c = raw cpu_after_boot(cart.rom[014Dhexi64]);
+    Machine:m = raw machine_after_boot(move(cart));
+    Keys?:parsed = keys_from(raw text_of(argv[1i64])) ?! Broken;
+    Keys:k = move(parsed) ??! Broken;
+    int64:limit_frame = raw number_in(raw text_of(argv[2i64]));
+    NioW:out = raw nio_stdout();
+    while (m.ppu.frames < limit_frame) unbounded {
+        int64:frame = m.ppu.frames;
+        drop cpu_step(@c, @m);
+        if (m.ppu.frames != frame) {
+            nio_put(@out, string_from_bytes(m.ppu.video.screen.ptr, m.ppu.video.screen.len)) ?! Broken;
+            fixed uint8[]:state = m.wram[0i64...1536i64];
+            nio_put(@out, string_from_bytes(state.ptr, state.len)) ?! Broken;
+            uint8?:input = keys_at(@k, m.ppu.frames) ?! Broken;
+            if (input != NIL) { drop machine_hold(@m, input ?? 0u8); }
+        }
+    }
+    nio_end(@out) ?! Broken;
+    exit 0i32;
+};
+
+func:failsafe = int32(Error:e) {
+    pick (e) {
+        (Broken, cartridge.CartridgeTooShort, cartridge.CartridgeTooLong, cartridge.CartridgeUnknown) { exit 1i32; },
+        (Unreachable, HeapOom, HeapBadRequest, WildLeak, StackExhausted, MachineFault,
+         IntOverflow, OutOfBounds, ShiftRange, DivByZero, DivOverflow, RequiresViolated,
+         EnsuresViolated, DecreasesViolated, LimitViolated, InvariantViolated) { exit 2i32; },
+        (*) { exit 3i32; }
+    }
+};

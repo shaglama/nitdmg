@@ -30,15 +30,19 @@ nitdmg $version: an emulator for the original Game Boy, written in Nitpick.
 https://github.com/shaglama/nitdmg
 
 
-Run ./play to browse for a ROM and set your folders, or start either game directly.
+Run ./play to browse for a ROM and set your folders, or start a game directly.
 
     ./play roms/carbon-core/carbon-core.gb
     ./play roms/tideglass/tideglass.gb
+    ./play roms/switchyard/switchyard.gb
 
 Carbon Core by Gemini 4 Carbon is a jetpack platformer with four sectors and a boss.
 In Tideglass by GPT-6.3 Astra, turn mirrors to light every buoy in 20 harbors.
 Press B (Z) on its title screen for the guide. A turns a mirror and B undoes a
 turn. Select opens the sea chart. Best scores are saved automatically.
+In Sunfall Switchyard by Muse Wonder Full, flip track junctions with Left, Up
+and Down so every cargo cart reaches its matching depot. Hold B (Z) to brake.
+Press B on its title screen for how to play. The best score is saved.
 
   arrows                       the cross
   X                            A

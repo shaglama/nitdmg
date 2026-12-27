@@ -29,6 +29,12 @@ ours tideglass/tideglass.gb 1 screen:26c6ccb75f60a7fcd6257c9c55c451298d039cc937e
 ours tideglass/tideglass.gb 6 screen:bddf61090ee91e7a5c00a55d19ec28faa7bb72d2684502599c7a594e8aad21b3 @tideglass-practice
 ours tideglass/tideglass.gb 26 screen:d31b4d046ee1f54bff36df107407d41bf13c270b61c4f9c7934b2fccd4aeae60 @tideglass-voyage
 
+# Sunfall Switchyard from its title, left alone to lose its first day, and
+# played by script through all five days to the week-complete screen.
+ours switchyard/switchyard.gb 1 screen:7cd4e8861a2e4a1208620b7b5088dbeb7ae0446b7997394c979af5fc9d90bf6a
+ours switchyard/switchyard.gb 60 screen:0bfcbe0327d81439682f2f61dd865edc8b709d04952d7b673fd1d10575ee28ee @switchyard-lost
+ours switchyard/switchyard.gb 200 screen:4cb11414e85cd5a130b7ee979d691b14ff58ad09428a3d3cf52b50f17663ff24 @switchyard-week
+
 # Carbon Core is played by script: through all four of its
 # sectors and the boss to the end, to a game over and a new try, and through its
 # hardware test with buttons at random.

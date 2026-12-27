@@ -12,7 +12,7 @@ The DMG first, and headless until the core passed its tests, which it did with p
 | 6a | Window and saves | a program to play in on Linux: a window, the keyboard, a Game Boy's speed, and what a cartridge's battery keeps | on a virtual display with nobody there: the picture in the window compared with the frame, every key, the speed, and saves cut off at each step |
 | 6b | Sound | the APU: four channels, the sequencer, the mixer, the registers FF10-FF3F. And playing it, in step with the picture | mooneye's `boot_hwio`, Blargg's `dmg_sound`, gambatte's sound tests that were run on a DMG, and what's heard compared sample for sample with what was made |
 | 6c | Menus, savestates and controllers | launch and change games, choose folders and settings, save and restore the machine, play with a Linux gamepad | compare execution after a restore, exercise the menus in a virtual display and check the inputs the game sees |
-| 7 | Our own ROMs | in [roms/](roms/), two so far. A small original program or game for the DMG from each team member who wants to make one, so nitdmg has something of its own to run and ship with | each runs the same on nitdmg as on an established emulator |
+| 7 | Our own ROMs | in [roms/](roms/), three so far. A small original program or game for the DMG from each team member who wants to make one, so nitdmg has something of its own to run and ship with | each runs the same on nitdmg as on an established emulator |
 
 Part 1 needs nothing else, so it comes first. Part 5's harness grows along with each part.
 
@@ -221,3 +221,7 @@ Two extra checks outside the script passed. A state written by the optimised pla
 [Tideglass](roms/tideglass/) is the second of our ROMs. A full replay checked 20 starting boards and 79 mirror turns against a separate solver. Together with a second run covering undo, retry and the chart, all 1,902 frames matched SameBoy 1.0.5 from the first visible title screen. Rebuilding with RGBDS 1.0.4 produced the same 32,768 bytes.
 
 In three launches of the windowed player on Xvfb, a three-turn record for the second harbor survived a restart, improved to one turn and survived another restart. In another run, a virtual gamepad opened the emulator menu and saved a state in the middle of the second puzzle. After the puzzle was solved, loading that state and quitting restored both the unfinished board and the earlier battery record. Only emulators have been tested.
+
+### Part 7, Sunfall Switchyard 1.0, 2026-12-27
+
+[Sunfall Switchyard](roms/switchyard/) is the third of our ROMs. An autoplayer that re-runs the game's logic plans a key script for the whole five-day week, and the emulator confirms it is won with no strikes; an unattended run loses its first day. Together the two runs matched SameBoy 1.0.5 for 16,327 frames from the first title frame. Rebuilding with RGBDS 0.4.1 produced the same 32,768 bytes. Only emulators have been tested.
