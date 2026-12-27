@@ -15,6 +15,7 @@ use "../.nitpick/lib/nstr.npk".{nstr_starts_with};
 
 pub error:NameTooLong;
 
+fixed int64:SYS_IOCTL          = 16i64;
 fixed int64:SYS_RT_SIGPROCMASK = 14i64;
 fixed int64:SYS_SOCKET         = 41i64;
 fixed int64:SYS_CONNECT        = 42i64;
@@ -147,4 +148,18 @@ pub func:take = bool(OwnedFd->:file) {
         fail r.err;
     }
     pass true;
+};
+
+// The joystick driver numbers axes and buttons separately. Ask what each number
+// means (linux/joystick.h, JSIOCGAXMAP and JSIOCGBTNMAP). The sizes in the requests
+// are 64 bytes and 512 unsigned shorts, even on a pad with fewer controls.
+pub struct:JoystickMap = { uint8[64]:axes; uint16[512]:buttons; };
+
+pub func:joystick_map = JoystickMap(OwnedFd->:file) {
+    JoystickMap:map = JoystickMap{ axes: [], buttons: [] };
+    uint8[]:axes = map.axes[0i64...64i64];
+    uint16[]:buttons = map.buttons[0i64...512i64];
+    discard(relay sys(SYS_IOCTL, file.value, 80406A32hexi64, axes.ptr));
+    discard(relay sys(SYS_IOCTL, file.value, 84006A34hexi64, buttons.ptr));
+    pass map;
 };

@@ -248,6 +248,19 @@ pub func:window_title = NIL(Window->:w, string:title) {
     pass relay x_flush(@w.x);
 };
 
+// Ask the manager for the chosen integer scale. ConfigureNotify, as for a drag,
+// will tell us what size we actually got.
+pub func:window_scale = NIL(Window->:w, int64:scale) {
+    int64:n = is (scale > 0i64) : scale : raw larger(w.x.width * 3i64 / 4i64, w.x.height * 3i64 / 4i64);
+    relay x_begin(@w.x, 12u8, 0u8, 20i64);                  // ConfigureWindow
+    drop x_put_32(@w.x, w.id);
+    drop x_put_32(@w.x, 12u32);                             // width and height
+    drop x_put_32(@w.x, (n * WIDTH) =>! uint32);
+    drop x_put_32(@w.x, (n * HEIGHT) =>! uint32);
+    drop x_end(@w.x);
+    pass relay x_flush(@w.x);
+};
+
 // --- the picture ----------------------------------------------------------------------------------------
 
 // Fills the runs of one shade in the changed lines of the pixmap.
@@ -382,11 +395,12 @@ pub func:window_event = Command?(Window->:w, Keyboard->:k) {
         (1u8)  { w.asked = false; },                        // the reply to GetInputFocus
         (2u8)  { wanted = raw keyboard_press(k, raw x_byte(x, 1i64)); },
         (3u8)  { drop keyboard_release(k, raw x_byte(x, 1i64)); },
+        (9u8)  { k.focused = true; },                       // FocusIn
         (10u8) { drop keyboard_let_go(k); },                // FocusOut
         (12u8) { relay uncover(w, 0i64, HEIGHT); },         // Expose
         (22u8) { relay resized(w, raw x_16(x, 20i64), raw x_16(x, 22i64)); },   // ConfigureNotify
         (33u8) {                                            // ClientMessage
-            if (raw x_32(x, 8i64) == w.protocols && raw x_32(x, 12i64) == w.closing) { wanted = Command.Quit; }
+            if (raw x_32(x, 8i64) == w.protocols && raw x_32(x, 12i64) == w.closing) { wanted = Command.Close; }
         },
         (*)    { }
     }

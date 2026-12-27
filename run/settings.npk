@@ -1,0 +1,93 @@
+// User preferences. Only menu changes write this file. Command-line overrides
+// belong to the current run. Empty folders keep the original defaults.
+
+mod:settings;
+
+use "../.nitpick/lib/nfs.npk".{dir_open, mkdir_at};
+use "../.nitpick/lib/nstr.npk".{nstr_index_of};
+use "./game.npk".{number_in};
+use "./linux.npk".{variable};
+use "./savefile.npk".{read_limited, replace_file, folder_of, name_of};
+
+pub struct:Settings = {
+    string:roms;
+    string:saves;
+    string:states;
+    int64:slot;
+    int64:scale;
+    bool:mute;
+    bool:swap;
+};
+
+pub func:settings_new = Settings() never fails {
+    pass Settings{ roms: "", saves: "", states: "", slot: 1i64, scale: 0i64, mute: false, swap: false };
+};
+
+func:absolute = bool(string:path) never fails {
+    pass path.len != 0i64 && path.ptr[0i64] == 47u8;
+};
+
+func:config_file = string(bool:create) {
+    string:dir = relay variable("XDG_CONFIG_HOME");
+    if (!(raw absolute(dir))) {
+        string:home = relay variable("HOME");
+        if (!(raw absolute(home))) { fail BadPath; }
+        dir = home + "/.config";
+    }
+    if (create) {
+        Path:normal = relay path_parse(dir);
+        if (!string_equals(normal.text, "/")) {
+            OwnedFd:base = own_fd(relay dir_open(relay path_parse(relay folder_of(normal.text))));
+            Result<NIL>:made = mkdir_at(base.value, relay name_of(normal.text));
+            if (made.is_error) { if (made.err != Exists) { fail made.err; } }
+        }
+    }
+    pass dir + "/nitdmg.conf";
+};
+
+func:setting = NIL(Settings->:s, string:line) {
+    int64:i = raw nstr_index_of(line, "=");
+    if (i < 1i64) { pass NIL; }
+    string:key = relay string_slice(line, 0i64, i);
+    string:value = relay string_slice(line, i + 1i64, line.len);
+    if (raw absolute(value)) {
+        if (string_equals(key, "roms")) { s.roms = value + ""; }
+        if (string_equals(key, "saves")) { s.saves = value + ""; }
+        if (string_equals(key, "states")) { s.states = value + ""; }
+    }
+    int64:n = raw number_in(value);
+    if (string_equals(key, "slot") && n >= 1i64 && n <= 9i64) { s.slot = n; }
+    if (string_equals(key, "scale") && n <= 60i64) { s.scale = n; }
+    if (string_equals(key, "mute")) { s.mute = string_equals(value, "true"); }
+    if (string_equals(key, "swap")) { s.swap = string_equals(value, "true"); }
+    pass NIL;
+};
+
+pub func:parse_settings = Settings(string:file) {
+    Settings:s = raw settings_new();
+    int64:from = 0i64;
+    for (int64:i in 0i64..file.len) {
+        if (i == file.len || file.ptr[i] == 10u8) {
+            relay setting(@s, relay string_slice(file, from, i));
+            from = i + 1i64;
+        } else if (file.ptr[i] == 0u8) { fail BadPath; }
+    }
+    pass s;
+};
+
+pub func:settings_read = Settings() {
+    string:path = relay config_file(false);
+    Result<string>:file = read_limited(path, 16384i64);
+    if (file.is_error) {
+        if (file.err == NotFound) { pass raw settings_new(); }
+        fail file.err;
+    }
+    pass relay parse_settings(file.value);
+};
+
+pub func:settings_write = NIL(Settings->:s) {
+    string:folders = "roms=" + s.roms + "\nsaves=" + s.saves + "\nstates=" + s.states + "\n";
+    string:options = `slot=&{s.slot}` + "\n" + `scale=&{s.scale}` + "\n" +
+        `mute=&{s.mute}` + "\n" + `swap=&{s.swap}` + "\n";
+    pass relay replace_file(relay config_file(true), folders + options);
+};

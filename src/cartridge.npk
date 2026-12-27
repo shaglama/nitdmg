@@ -171,7 +171,7 @@ func:wrapped = int64(limit<Bank> int64:bank, int64:bank_size, int64:chip) pure n
     pass (bank * bank_size) % chip;
 };
 
-func:point = NIL(Cartridge->:c) never fails {
+pub func:point = NIL(Cartridge->:c) never fails {
     int64:low = c.bank_low => int64;
     int64:high = c.bank_high => int64;
     limit<Bank> int64:first = 0i64;

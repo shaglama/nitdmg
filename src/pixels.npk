@@ -82,7 +82,7 @@ struct:Row = { uint8:low; uint8:high; };
 struct:ObjectRow = { uint8:low; uint8:high; uint8:second; uint8:behind; };
 
 // A pixel that has left the shifter and not reached the screen yet.
-enum:Source = { None; Background; Object; SecondObject; };
+pub enum:Source = { None; Background; Object; SecondObject; };
 struct:Pixel = { Source:from; uint8:colour; uint8:under; int64:at; bool:leftmost; };
 
 pub struct:Drawing = {

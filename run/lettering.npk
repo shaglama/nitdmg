@@ -1,0 +1,132 @@
+// A small 5 by 7 face for the player's own screen. Each pair of hex digits
+// is a row, top to bottom, with the leftmost dot in bit 4.
+mod:lettering;
+
+use "../src/pixels.npk".{WIDTH, HEIGHT};
+
+fixed int64[95]:FACE = [
+    000000000000000hexi64,   // space
+    004040404040004hexi64,   // !
+    00A0A0A00000000hexi64,   // "
+    00A1F0A0A1F0A00hexi64,   // #
+    0040F140E051E04hexi64,   // $
+    019190204081313hexi64,   // %
+    00C12140C15120Dhexi64,   // &
+    004040800000000hexi64,   // '
+    002040808080402hexi64,   // (
+    008040202020408hexi64,   // )
+    0000A041F040A00hexi64,   // *
+    00004041F040400hexi64,   // +
+    000000000040408hexi64,   // ,
+    00000001F000000hexi64,   // -
+    000000000000C0Chexi64,   // .
+    001010204081010hexi64,   // /
+    00E11131519110Ehexi64,   // 0
+    0040C040404040Ehexi64,   // 1
+    00E11010204081Fhexi64,   // 2
+    01E01010601011Ehexi64,   // 3
+    002060A121F0202hexi64,   // 4
+    01F10101E01011Ehexi64,   // 5
+    00E10101E11110Ehexi64,   // 6
+    01F010204080808hexi64,   // 7
+    00E11110E11110Ehexi64,   // 8
+    00E11110F01010Ehexi64,   // 9
+    0000C0C000C0C00hexi64,   // :
+    0000C0C00040408hexi64,   // ;
+    002040810080402hexi64,   // <
+    000001F001F0000hexi64,   // =
+    008040201020408hexi64,   // >
+    00E110102040004hexi64,   // ?
+    00E11171716100Ehexi64,   // @
+    00E11111F111111hexi64,   // A
+    01E11111E11111Ehexi64,   // B
+    00E11101010110Ehexi64,   // C
+    01E11111111111Ehexi64,   // D
+    01F10101E10101Fhexi64,   // E
+    01F10101E101010hexi64,   // F
+    00E11101711110Ehexi64,   // G
+    01111111F111111hexi64,   // H
+    00E04040404040Ehexi64,   // I
+    00702020202120Chexi64,   // J
+    011121418141211hexi64,   // K
+    01010101010101Fhexi64,   // L
+    0111B1515111111hexi64,   // M
+    011191513111111hexi64,   // N
+    00E11111111110Ehexi64,   // O
+    01E11111E101010hexi64,   // P
+    00E11111115120Dhexi64,   // Q
+    01E11111E141211hexi64,   // R
+    00F10100E01011Ehexi64,   // S
+    01F040404040404hexi64,   // T
+    01111111111110Ehexi64,   // U
+    011111111110A04hexi64,   // V
+    01111111515150Ahexi64,   // W
+    011110A040A1111hexi64,   // X
+    011110A04040404hexi64,   // Y
+    01F01020408101Fhexi64,   // Z
+    00E08080808080Ehexi64,   // [
+    010100804020101hexi64,   // \
+    00E02020202020Ehexi64,   // ]
+    0040A1100000000hexi64,   // ^
+    00000000000001Fhexi64,   // _
+    008040200000000hexi64,   // `
+    000000E010F110Fhexi64,   // a
+    01010161911111Ehexi64,   // b
+    000000F1010100Fhexi64,   // c
+    001010D1311110Fhexi64,   // d
+    000000E111F100Ehexi64,   // e
+    00609081C080808hexi64,   // f
+    000000F110F010Ehexi64,   // g
+    010101619111111hexi64,   // h
+    004000C0404040Ehexi64,   // i
+    00200060202120Chexi64,   // j
+    010101214181412hexi64,   // k
+    00C04040404040Ehexi64,   // l
+    000001A15151515hexi64,   // m
+    000001619111111hexi64,   // n
+    000000E1111110Ehexi64,   // o
+    000001E111E1010hexi64,   // p
+    000000F110F0101hexi64,   // q
+    000001619101010hexi64,   // r
+    000000F100E011Ehexi64,   // s
+    008081C08080906hexi64,   // t
+    00000111111130Dhexi64,   // u
+    000001111110A04hexi64,   // v
+    00000111115150Ahexi64,   // w
+    00000110A040A11hexi64,   // x
+    0000011110F010Ehexi64,   // y
+    000001F0204081Fhexi64,   // z
+    003040408040403hexi64,   // {
+    004040404040404hexi64,   // |
+    018040402040418hexi64,   // }
+    000000815020000hexi64    // ~
+];
+
+pub func:box = NIL(buffer->:screen, int64:x, int64:y, int64:w, int64:h, uint8:ink) never fails {
+    for (int64:row in y...y + h) {
+        for (int64:column in x...x + w) {
+            if (row >= 0i64 && row < HEIGHT && column >= 0i64 && column < WIDTH) {
+                (<-screen)[row * WIDTH + column] = ink;
+            }
+        }
+    }
+    pass NIL;
+};
+
+pub func:label = NIL(buffer->:screen, int64:x, int64:y, string:text, uint8:ink) never fails {
+    for (int64:i in 0i64...text.len) {
+        int64:left = x + i * 6i64;
+        if (left >= WIDTH) { break; }
+        int64:code = text.ptr[i] => int64;
+        if (code < 32i64 || code > 126i64) { code = 63i64; }
+        int64:glyph = FACE[code - 32i64];
+        for (int64:row in 0i64...7i64) {
+            for (int64:j in 0i64...5i64) {
+                if (((glyph >> ((6i64 - row) * 8i64 + 4i64 - j)) & 1i64) != 0i64) {
+                    drop box(screen, left + j, y + row, 1i64, 1i64, ink);
+                }
+            }
+        }
+    }
+    pass NIL;
+};

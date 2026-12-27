@@ -1,0 +1,130 @@
+// Linux joydev. The game sees the union of the D-pad, left stick and buttons.
+// Every physical control has its own held value, so centring the stick doesn't
+// release a direction still held on the D-pad.
+
+mod:controller;
+
+use "../src/joypad.npk".*;
+use "./keyboard.npk".*;
+use "./linux.npk".{JoystickMap, joystick_map};
+
+pub struct:Pad = {
+    OwnedFd:file;
+    int64:number;                       // -1 until a gamepad is found
+    int64:again;
+    JoystickMap:map;
+    uint8[320]:held;                    // 256 buttons and 64 axes
+    uint8:blocked;                      // held when leaving a menu or losing focus
+};
+
+pub func:pad_new = Pad() never fails {
+    pass Pad{ file: own_fd((-1i32) =>! fd), number: -1i64, again: 0i64,
+        map: JoystickMap{ axes: [], buttons: [] }, held: [], blocked: 0u8 };
+};
+
+// Some tablets and mice also have a js device. Look for game buttons.
+pub func:is_gamepad = bool(JoystickMap->:map) never fails {
+    for (int64:i in 0i64...256i64) {
+        uint16:b = map.buttons[i];
+        if (b == 130hexu16 || b == 120hexu16 || b == 100hexu16) { pass true; }
+    }
+    pass false;
+};
+
+func:attach = bool(Pad->:p, int64:n) {
+    oflags:flags = (O_RDONLY | O_NONBLOCK) | O_CLOEXEC;
+    OwnedFd:file = own_fd(relay open(relay to_cstring(`/dev/input/js&{n}`), (flags => int32) => int64, 0i64));
+    JoystickMap:map = relay joystick_map(@file);
+    if (!(raw is_gamepad(@map))) { pass false; }
+    p.file = move(file);
+    p.number = n;
+    p.map = map;
+    pass true;
+};
+
+pub func:pad_scan = NIL(Pad->:p) never fails {
+    if (p.number >= 0i64 || mono_now() < p.again) { pass NIL; }
+    p.again = mono_now() +% 1000000000i64;
+    for (int64:n in 0i64...16i64) { if (attach(p, n) ?| false) { break; } }
+    pass NIL;
+};
+
+func:button = uint8(uint16:code, bool:swap) never fails {
+    pick (code) {
+        (130hex, 120hex, 100hex) { pass is (swap) : B : A; },   // south
+        (131hex, 121hex, 101hex) { pass is (swap) : A : B; },   // east
+        (13Ahex, 126hex, 106hex) { pass SELECT; },
+        (13Bhex, 127hex, 107hex) { pass START; },
+        (220hex) { pass UP; }, (221hex) { pass DOWN; },
+        (222hex) { pass LEFT; }, (223hex) { pass RIGHT; },
+        (*) { pass 0u8; }
+    }
+};
+
+func:axis = uint8(uint8:code, int64:value) never fails {
+    if (code == 0u8 || code == 16u8) {              // ABS_X and ABS_HAT0X
+        if (value > 12000i64) { pass RIGHT; }
+        if (value < -12000i64) { pass LEFT; }
+    }
+    if (code == 1u8 || code == 17u8) {
+        if (value > 12000i64) { pass DOWN; }
+        if (value < -12000i64) { pass UP; }
+    }
+    pass 0u8;
+};
+
+func:all_held = uint8(Pad->:p) never fails {
+    uint8:b = 0u8;
+    for (int64:i in 0i64...320i64) { b = b | p.held[i]; }
+    pass b;
+};
+
+pub func:pad_block = NIL(Pad->:p) never fails {
+    p.blocked = raw all_held(p);
+    pass NIL;
+};
+
+// Initial reports and changes while another window has focus never operate a menu.
+pub func:pad_event = Command(Pad->:p, Keyboard->:k, uint8:kind, uint8:number, int64:value, bool:swap) never fails {
+    int64:n = number => int64;
+    bool:initial = (kind & 80hexu8) != 0u8;
+    if ((kind & 7Fhexu8) == 1u8) {
+        uint16:code = p.map.buttons[n];
+        if (!initial && value != 0i64 && k.focused) {
+            if (code == 13Chexu16 || code == 136hexu16) { pass Command.Menu; }
+            if (code == 137hexu16) { pass Command.Pause; }
+        }
+        p.held[n] = is (value == 0i64) : 0u8 : raw button(code, swap);
+    }
+    else if ((kind & 7Fhexu8) == 2u8 && n < 64i64) {
+        p.held[n + 256i64] = raw axis(p.map.axes[n], value);
+    }
+    uint8:held = raw all_held(p);
+    p.blocked = p.blocked & held;
+    if (!k.focused || initial) { p.blocked = held; }
+    drop keyboard_pad(k, held & ~p.blocked);
+    pass Command.Nothing;
+};
+
+// One eight-byte js_event or NIL if the queue is empty. Losing the device releases
+// only its buttons. The next scan can find it again, possibly at a different number.
+pub func:pad_next = Command?(Pad->:p, Keyboard->:k, bool:swap) never fails {
+    if (p.number < 0i64) { pass NIL; }
+    uint8[8]:event = [];
+    uint8[]:bytes = event[0i64...8i64];
+    Result<int64>:got = read(p.file.value, bytes.ptr, bytes.len);
+    if (got.is_error) {
+        if (got.err == WouldBlock || got.err == Interrupted) { pass NIL; }
+    } else if (got.value == 8i64) {
+        int64:v = (event[4i64] => int64) | ((event[5i64] => int64) << 8i64);
+        if (v >= 32768i64) { v = v - 65536i64; }
+        pass raw pad_event(p, k, event[6i64], event[7i64], v, swap);
+    }
+    p.file = own_fd((-1i32) =>! fd);
+    p.number = -1i64;
+    p.held = [];
+    p.blocked = 0u8;
+    k.pad = 0u8;
+    k.pad_taps = 0u8;
+    pass NIL;
+};

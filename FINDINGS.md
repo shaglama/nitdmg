@@ -56,7 +56,7 @@ Compiling `tests/cpu/sst.npk` from this repository's root reports errors at `sst
 
 ## What a program has to go to the kernel for
 
-This isn't a fault, only a list, for whoever plans the library. A program with a window and a save needed `sys` for a local socket, for waiting on two descriptors until a time (outside an `async` function), for `fsync`, for a plain `rename`, for `flock`, for the time of day, and for hearing of Ctrl-C and SIGTERM. Of these only `rename` has a word in `lib/`. `write_file` puts a file in place but can't promise that it's on the disk, which a save needs. The sound needed no more than these. All nine calls are in [run/linux.npk](run/linux.npk), and Nitpick checks nothing in them but that their result is looked at.
+This isn't a fault, only a list, for whoever plans the library. A program with a window and a save needed `sys` for a local socket, for waiting on two descriptors until a time (outside an `async` function), for `fsync`, for a plain `rename`, for `flock`, for the time of day, and for hearing of Ctrl-C and SIGTERM. Of these only `rename` has a word in `lib/`. `write_file` puts a file in place but can't promise that it's on the disk, which a save needs. The sound needed no more than these. The gamepad added a tenth call, `ioctl`, to ask which axes and buttons a controller has. All ten calls are in [run/linux.npk](run/linux.npk), and Nitpick checks nothing in them but that their result is looked at.
 
 ## What fitted well
 

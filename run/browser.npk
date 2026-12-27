@@ -1,0 +1,62 @@
+// The same directory chooser opens a game and chooses each of the three folders.
+// The list owns its names. No directory descriptor stays open while the menu is up.
+mod:browser;
+
+use "../.nitpick/lib/nfs.npk".*;
+use "../.nitpick/lib/nstr.npk".{nstr_contains};
+use "../.nitpick/lib/nsys.npk".{sys_cwd};
+
+pub enum:Purpose = { Open; Roms; Saves; States; };
+pub enum:Kind = { Here; Default; Parent; Folder; Game; };
+pub struct:Entry = { string:name; Kind:kind; };
+pub struct:Browser = { string:path; Purpose:purpose; List<Entry>:entries; };
+
+pub func:browser_new = Browser() never fails {
+    pass Browser{ path: "", purpose: Purpose.Open, entries: raw list_init::<Entry>(8i64) };
+};
+
+func:game_name = bool(string:name) never fails {
+    int64:n = name.len;
+    if (n > 4i64 && (name.ptr[n - 1i64] | 32u8) == 99u8) { n = n - 1i64; }
+    pass n > 3i64 && name.ptr[n - 3i64] == 46u8 &&
+        (name.ptr[n - 2i64] | 32u8) == 103u8 && (name.ptr[n - 1i64] | 32u8) == 98u8;
+};
+
+pub func:inside = string(string:dir, string:name) {
+    if (string_equals(dir, "/") && string_equals(name, "..")) { pass "/"; }
+    Path:p = relay path_parse(dir + "/" + name);
+    pass move(p.text);
+};
+
+pub func:browse = Browser(string:location, Purpose:purpose, bool:hidden_files) {
+    string:folder = location + "";
+    if (folder.len == 0i64) { folder = relay sys_cwd(); }
+    Path:path = relay path_parse(folder);
+    Dir:d = relay dir_list(path);
+    defer { drop dir_free(@d); }
+    Browser:b = raw browser_new();
+    b.path = path.text + "";
+    b.purpose = purpose;
+    if (purpose != Purpose.Open) {
+        drop list_push(@b.entries, Entry{ name: "Use this folder", kind: Kind.Here });
+        string:label = is (purpose == Purpose.Roms) : "Use launch folder" : "Save beside ROM";
+        drop list_push(@b.entries, Entry{ name: move(label), kind: Kind.Default });
+    }
+    if (!string_equals(b.path, "/")) { drop list_push(@b.entries, Entry{ name: "..", kind: Kind.Parent }); }
+    for (int64:i in 0i64...raw dir_count(@d)) {
+        string:name = relay dir_name(@d, i);
+        if (!hidden_files && name.ptr[0i64] == 46u8) { continue; }
+        if (raw nstr_contains(name, "\n")) { continue; }
+        DirKind:kind = relay dir_kind(@d, i);
+        bool:folder_entry = kind == DirKind.Dir;
+        if (kind == DirKind.Link || kind == DirKind.Other) {
+            Result<fd>:check = dir_open(relay path_parse(b.path + "/" + name));
+            if (!check.is_error) { close(check.value) ?| NIL; folder_entry = true; }
+        }
+        if (folder_entry) { drop list_push(@b.entries, Entry{ name: move(name), kind: Kind.Folder }); }
+        else if (purpose == Purpose.Open && raw game_name(name) && kind != DirKind.Other) {
+            drop list_push(@b.entries, Entry{ name: move(name), kind: Kind.Game });
+        }
+    }
+    pass b;
+};

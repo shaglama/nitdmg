@@ -1,0 +1,330 @@
+// A separate 160 by 144 screen. Showing the menu never changes a pixel of
+// the emulated LCD, the screen saved in a state or the picture taken by F12.
+mod:menu;
+
+use "../src/joypad.npk".*;
+use "../src/pixels.npk".{WIDTH, HEIGHT};
+use "./browser.npk".*;
+use "./lettering.npk".*;
+use "./settings.npk".*;
+use "./keyboard.npk".{Command};
+
+pub enum:Page = { Home; Options; Files; };
+pub enum:Choice = { Stay; Resume; Open; Save; Load; Resize; Quit; };
+
+pub struct:Menu = {
+    Settings:settings;
+    bool:silent;                    // --silent
+    bool:playing;
+    Page:page;
+    int64:row;
+    Browser:browser;
+    bool:dots;
+    string:chosen;
+    string:note;
+    buffer:screen;
+    bool:dirty;
+};
+
+pub func:menu_new = Menu(move Settings:settings, bool:silent) never fails {
+    pass Menu{ settings: move(settings), silent: silent, playing: false, page: Page.Home,
+        row: 0i64, browser: raw browser_new(), dots: false, chosen: "", note: "",
+        screen: buffer_new(WIDTH * HEIGHT), dirty: true };
+};
+
+pub func:menu_home = NIL(Menu->:m) never fails {
+    m.page = Page.Home;
+    m.row = 0i64;
+    m.note = "";
+    m.chosen = "";
+    m.dirty = true;
+    pass NIL;
+};
+
+func:options = NIL(Menu->:m, int64:row) never fails {
+    m.page = Page.Options;
+    m.row = row;
+    pass NIL;
+};
+
+func:rows = int64(Menu->:m) never fails {
+    if (m.page == Page.Files) { pass m.browser.entries.count; }
+    if (m.page == Page.Home && !m.playing) { pass 3i64; }
+    pass 7i64;
+};
+
+func:files = NIL(Menu->:m, string:folder, Purpose:purpose) {
+    Browser:next = relay browse(folder, purpose, m.dots);
+    m.browser = move(next);
+    m.page = Page.Files;
+    m.row = 0i64;
+    pass NIL;
+};
+
+func:choose_folder = NIL(Menu->:m, string:folder, Purpose:purpose) {
+    Result<NIL>:opened = files(m, folder, purpose);
+    if (opened.is_error) {
+        relay files(m, "", purpose);
+        m.note = "Folder unavailable";
+    }
+    pass NIL;
+};
+
+func:leave_files = NIL(Menu->:m) never fails {
+    pick (m.browser.purpose) {
+        (Purpose.Open) { drop menu_home(m); m.row = is (m.playing) : 1i64 : 0i64; },
+        (Purpose.Roms) { drop options(m, 0i64); },
+        (Purpose.Saves) { drop options(m, 1i64); },
+        (Purpose.States) { drop options(m, 2i64); }
+    }
+    pass NIL;
+};
+
+func:remember = NIL(Menu->:m) never fails {
+    Result<NIL>:written = settings_write(@m.settings);
+    if (written.is_error) { m.note = "Cannot save settings"; }
+    pass NIL;
+};
+
+func:select_file = Choice(Menu->:m, uint8:b) {
+    Browser->:f = @m.browser;
+    if (b == SELECT) {
+        m.dots = !m.dots;
+        relay files(m, f.path + "", f.purpose);
+        pass Choice.Stay;
+    }
+    if (b == LEFT) {
+        relay files(m, relay inside(f.path, ".."), f.purpose);
+        pass Choice.Stay;
+    }
+    if (m.row >= f.entries.count) { pass Choice.Stay; }
+    Kind:kind = f.entries[m.row].kind;
+    if (kind == Kind.Folder || kind == Kind.Parent) {
+        string:next = relay inside(f.path, f.entries[m.row].name);
+        relay files(m, next, f.purpose);
+        pass Choice.Stay;
+    }
+    if (kind == Kind.Game) {
+        m.chosen = relay inside(f.path, f.entries[m.row].name);
+        pass Choice.Open;
+    }
+    string:path = is (kind == Kind.Here) : f.path + "" : "";
+    pick (f.purpose) {
+        (Purpose.Roms) { m.settings.roms = path + ""; },
+        (Purpose.Saves) {
+            m.settings.saves = path + "";
+            if (m.playing) { m.note = "Applies on next open"; }
+        },
+        (Purpose.States) { m.settings.states = path + ""; },
+        (Purpose.Open) { }
+    }
+    drop remember(m);
+    drop leave_files(m);
+    pass Choice.Stay;
+};
+
+func:select_option = Choice(Menu->:m, bool:left) {
+    Settings->:s = @m.settings;
+    pick (m.row) {
+        (0i64) { relay choose_folder(m, s.roms, Purpose.Roms); },
+        (1i64) { relay choose_folder(m, s.saves, Purpose.Saves); },
+        (2i64) { relay choose_folder(m, s.states, Purpose.States); },
+        (3i64) {
+            if (m.silent) { m.note = "Disabled by --silent"; }
+            else { s.mute = !s.mute; drop remember(m); }
+        },
+        (4i64) {
+            int64:delta = is (left) : 8i64 : 1i64;
+            s.scale = (s.scale + delta) % 9i64;
+            drop remember(m);
+            pass Choice.Resize;
+        },
+        (5i64) { s.swap = !s.swap; drop remember(m); },
+        (*) { drop menu_home(m); m.row = is (m.playing) : 5i64 : 1i64; }
+    }
+    pass Choice.Stay;
+};
+
+func:select_home = Choice(Menu->:m, bool:left) {
+    if (!m.playing) {
+        if (m.row == 0i64) { relay choose_folder(m, m.settings.roms, Purpose.Open); }
+        else if (m.row == 1i64) { drop options(m, 0i64); }
+        else { pass Choice.Quit; }
+        pass Choice.Stay;
+    }
+    pick (m.row) {
+        (0i64) { pass Choice.Resume; },
+        (1i64) { relay choose_folder(m, m.settings.roms, Purpose.Open); },
+        (2i64) {
+            int64:delta = is (left) : 8i64 : 1i64;
+            m.settings.slot = (m.settings.slot - 1i64 + delta) % 9i64 + 1i64;
+            drop remember(m);
+        },
+        (3i64) { pass Choice.Save; },
+        (4i64) { pass Choice.Load; },
+        (5i64) { drop options(m, 0i64); },
+        (*) { pass Choice.Quit; }
+    }
+    pass Choice.Stay;
+};
+
+pub func:menu_press = Choice(Menu->:m, Command:cmd, uint8:b) {
+    if (b == 0u8 && cmd == Command.Nothing) { pass Choice.Stay; }
+    m.dirty = true;
+    m.note = "";
+    if (cmd == Command.Close) { pass Choice.Quit; }
+    if (cmd == Command.Menu && m.playing) { pass Choice.Resume; }
+    if (cmd == Command.Quit || b == B) {
+        if (m.page == Page.Files) { drop leave_files(m); pass Choice.Stay; }
+        if (m.page == Page.Options) { drop menu_home(m); m.row = is (m.playing) : 5i64 : 1i64; pass Choice.Stay; }
+        if (m.playing) { pass Choice.Resume; }
+        if (cmd == Command.Quit) { pass Choice.Quit; }
+        pass Choice.Stay;
+    }
+    if (m.playing && cmd == Command.Save) { pass Choice.Save; }
+    if (m.playing && cmd == Command.Load) { pass Choice.Load; }
+    int64:n = raw rows(m);
+    if (b == UP || b == DOWN) {
+        if (n > 0i64) { m.row = (m.row + (is (b == UP) : n - 1i64 : 1i64)) % n; }
+        pass Choice.Stay;
+    }
+    if (m.page == Page.Files && (b == SELECT || b == LEFT)) { pass relay select_file(m, b); }
+    if (b == LEFT || b == RIGHT) {
+        if (m.page == Page.Home && m.playing && m.row == 2i64) { pass relay select_home(m, b == LEFT); }
+        if (m.page == Page.Options && m.row >= 3i64 && m.row <= 5i64) { pass relay select_option(m, b == LEFT); }
+        if (m.page == Page.Files && n > 0i64) { m.row = is (m.row + 7i64 < n) : m.row + 7i64 : 0i64; }
+        pass Choice.Stay;
+    }
+    if (b != A && b != START) { pass Choice.Stay; }
+    if (m.page == Page.Files) { pass relay select_file(m, b); }
+    if (m.page == Page.Options) { pass relay select_option(m, false); }
+    pass relay select_home(m, false);
+};
+
+// --- drawing -------------------------------------------------------------------------------
+
+func:tail = string(string:name, int64:room) {
+    if (name.len <= room) { pass name + ""; }
+    pass "..." + (relay string_slice(name, name.len - room + 3i64, name.len));
+};
+
+func:row_name = string(Menu->:m, int64:i) {
+    if (m.page == Page.Files) {
+        Kind:kind = m.browser.entries[i].kind;
+        if (kind == Kind.Parent) { pass "../"; }
+        if (kind == Kind.Folder) { pass (relay tail(m.browser.entries[i].name, 20i64)) + "/"; }
+        pass relay tail(m.browser.entries[i].name, 21i64);
+    }
+    if (m.page == Page.Options) {
+        pick (i) {
+            (0i64) { pass "ROM folder"; }, (1i64) { pass "Battery folder"; },
+            (2i64) { pass "State folder"; }, (3i64) { pass "Sound"; },
+            (4i64) { pass "Window scale"; }, (5i64) { pass "Pad buttons"; },
+            (*) { pass "Back"; }
+        }
+    }
+    if (!m.playing) {
+        if (i == 0i64) { pass "Open ROM"; }
+        pass is (i == 1i64) : "Settings" : "Quit";
+    }
+    pick (i) {
+        (0i64) { pass "Resume"; }, (1i64) { pass "Open ROM"; },
+        (2i64) { pass "State slot"; }, (3i64) { pass "Save state"; },
+        (4i64) { pass "Load state"; }, (5i64) { pass "Settings"; },
+        (*) { pass "Quit"; }
+    }
+};
+
+func:hint = string(Menu->:m, int64:i) never fails {
+    Settings->:s = @m.settings;
+    if (m.page == Page.Options) {
+        if (i == 3i64) { pass is (s.mute || m.silent) : "Off" : "On"; }
+        if (i == 4i64) { pass is (s.scale == 0i64) : "Auto" : `&{s.scale}x`; }
+        if (i == 5i64) { pass is (s.swap) : "B / A" : "A / B"; }
+        pass is (i < 3i64) : ">" : "";
+    }
+    if (m.page == Page.Files || !m.playing) { pass ""; }
+    pick (i) {
+        (0i64) { pass "F10"; }, (2i64) { pass `< &{s.slot} >`; },
+        (3i64) { pass "F5"; }, (4i64) { pass "F9"; },
+        (*) { pass ""; }
+    }
+};
+
+func:detail = string(Menu->:m, string:game) {
+    if (m.page == Page.Files) { pass relay tail(m.browser.path, 24i64); }
+    if (m.page == Page.Home) { pass relay tail(game, 24i64); }
+    Settings->:s = @m.settings;
+    pick (m.row) {
+        (0i64) { pass is (s.roms.len == 0i64) : "Launch folder" : relay tail(s.roms, 24i64); },
+        (1i64) { pass is (s.saves.len == 0i64) : "Beside the ROM" : relay tail(s.saves, 24i64); },
+        (2i64) { pass is (s.states.len == 0i64) : "Beside the ROM" : relay tail(s.states, 24i64); },
+        (3i64) { pass "Game audio"; }, (4i64) { pass "Left / right to change"; },
+        (5i64) { pass "South / east"; }, (*) { pass "Return to main menu"; }
+    }
+};
+
+// A small hand-held at the top of the launcher.
+func:console = NIL(buffer->:s) never fails {
+    drop box(s, 64i64, 24i64, 34i64, 42i64, 1u8);
+    drop box(s, 62i64, 22i64, 34i64, 42i64, 3u8);
+    drop box(s, 63i64, 23i64, 32i64, 40i64, 0u8);
+    drop box(s, 65i64, 25i64, 28i64, 22i64, 3u8);
+    drop box(s, 69i64, 27i64, 20i64, 18i64, 1u8);
+    for (int64:i in 0i64...5i64) {
+        drop box(s, 69i64, 27i64 + i * 2i64, 10i64 - i * 2i64, 2i64, 0u8);
+    }
+    drop box(s, 66i64, 53i64, 9i64, 3i64, 3u8);
+    drop box(s, 69i64, 50i64, 3i64, 9i64, 3u8);
+    drop box(s, 83i64, 54i64, 4i64, 4i64, 3u8);
+    drop box(s, 89i64, 51i64, 4i64, 4i64, 3u8);
+    drop box(s, 75i64, 60i64, 4i64, 1i64, 2u8);
+    drop box(s, 81i64, 60i64, 4i64, 1i64, 2u8);
+    pass NIL;
+};
+
+pub func:menu_draw = NIL(Menu->:m, string:game, int64:pad) {
+    buffer->:s = @m.screen;
+    bool:home = m.page == Page.Home;
+    bool:launcher = home && !m.playing;
+    drop box(s, 0i64, 0i64, WIDTH, HEIGHT, 0u8);
+    drop box(s, 0i64, 0i64, WIDTH, 15i64, 3u8);
+    drop label(s, 6i64, 4i64, "nitdmg", 0u8);
+    for (int64:i in 0i64...3i64) { drop box(s, 46i64 + 4i64 * i, 4i64, 2i64, 7i64, i =>! uint8); }
+    string:title = is (pad < 0i64) : "KEYBOARD" : `GAMEPAD &{pad}`;
+    if (m.page == Page.Options) { title = "SETTINGS"; }
+    if (m.page == Page.Files) {
+        title = pick (m.browser.purpose) {
+            (Purpose.Open) { give "OPEN ROM"; }, (Purpose.Roms) { give "ROM FOLDER"; },
+            (Purpose.Saves) { give "BATTERY FOLDER"; }, (Purpose.States) { give "STATE FOLDER"; }
+        };
+    }
+    drop label(s, 155i64 - title.len * 6i64, 4i64, title, 0u8);
+    if (launcher) { drop console(s); }
+    else { drop label(s, 7i64, 20i64, relay detail(m, game), 2u8); }
+    int64:n = raw rows(m);
+    int64:first = m.row / 7i64 * 7i64;
+    for (int64:i in first...n) {
+        if (i >= first + 7i64) { break; }
+        int64:y = is (launcher) : 73i64 + i * 16i64 : 32i64 + (i - first) * 13i64;
+        bool:chosen = i == m.row;
+        uint8:ink = is (chosen) : 0u8 : 3u8;
+        if (chosen) {
+            drop box(s, 5i64, y, 148i64, 12i64, 3u8);
+            drop label(s, 9i64, y + 2i64, ">", 0u8);
+        }
+        drop label(s, 19i64, y + 2i64, relay row_name(m, i), ink);
+        string:right = raw hint(m, i);
+        drop label(s, 149i64 - right.len * 6i64, y + 2i64, right, is (chosen) : 1u8 : 2u8);
+    }
+    if (n > 7i64) {
+        drop box(s, 155i64, 32i64, 2i64, 90i64, 1u8);
+        drop box(s, 155i64, 32i64 + m.row * 82i64 / (n - 1i64), 2i64, 8i64, 3u8);
+    }
+    string:foot = is (launcher) : "Enter / A   F10 in game" : "Enter / A     Esc / B";
+    if (m.page == Page.Files) { foot = "A Open B Back SEL Hidden"; }
+    if (m.note.len != 0i64) { foot = relay tail(m.note, 24i64); }
+    drop box(s, 0i64, 128i64, WIDTH, 16i64, 3u8);
+    drop label(s, 80i64 - 3i64 * foot.len, 132i64, foot, 0u8);
+    pass NIL;
+};

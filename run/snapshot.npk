@@ -1,0 +1,387 @@
+// The state at an instruction boundary. One traversal defines both directions of the
+// on-disk format. No host pointers, struct padding, ROM bytes or wall-clock time.
+// The reader builds a second machine. Only the caller can swap it into play, after the
+// entire file (including the last byte) checks out.
+
+mod:snapshot;
+
+use "../.nitpick/lib/nhash.npk".{sha256_hex};
+use "../src/alu.npk".{flags_byte, flags_from};
+use "../src/apu.npk".{Apu};
+use "../src/cartridge.npk".{Cartridge, cartridge_from, point};
+use "../src/channel.npk".{Length, Envelope};
+use "../src/cpu.npk".{Cpu, Mode, cpu_after_boot};
+use "../src/machine.npk".{Machine, machine_after_boot};
+use "../src/pixels.npk".{Drawing, Source};
+use "../src/ppu.npk".{Ppu};
+use "../src/samples.npk".{Samples, ROOM};
+use "../src/square.npk".{Square};
+
+pub error:BadState;
+pub error:OtherRom;
+pub error:OtherVersion;
+
+fixed string:MAGIC = "NITDMG01";
+fixed int64:HASH = 64i64;
+fixed int64:HEADER = 8i64 + HASH;
+fixed int64:SPACE = 65536i64;       // includes room for the largest pending audio block
+
+pub struct:Snapshot = { Cpu:cpu; Machine:machine; };
+struct:Tape = { buffer:bytes; int64:at; bool:reading; };
+
+func:octet = uint8(Tape->:s, uint8:v) {
+    int64:i = s.at;
+    if (i >= s.bytes.len) { fail BadState; }
+    s.at = i + 1i64;
+    if (!s.reading) { s.bytes[i] = v; }
+    pass s.bytes[i];
+};
+
+func:bit = bool(Tape->:s, bool:v) {
+    uint8:b = relay octet(s, is (v) : 1u8 : 0u8);
+    if (b > 1u8) { fail BadState; }
+    pass b != 0u8;
+};
+
+func:word = uint16(Tape->:s, uint16:v) {
+    uint8:low = relay octet(s, v =>! uint8);
+    uint8:high = relay octet(s, (v >> 8u16) =>! uint8);
+    pass (low => uint16) | ((high => uint16) << 8u16);
+};
+
+func:wide = int64(Tape->:s, int64:v) {
+    int64:resulting = 0i64;
+    for (int64:i in 0i64...8i64) {
+        int64:shift = i * 8i64;
+        uint8:b = relay octet(s, (v >> shift) =>! uint8);
+        resulting = resulting | ((b => int64) << shift);
+    }
+    pass resulting;
+};
+
+func:within = int64(Tape->:s, int64:v, int64:low, int64:high) {
+    int64:n = relay wide(s, v);
+    if (n < low || n > high) { fail BadState; }
+    pass n;
+};
+
+func:small = uint8(Tape->:s, uint8:v, uint8:top) {
+    uint8:b = relay octet(s, v);
+    if (b > top) { fail BadState; }
+    pass b;
+};
+
+func:period = uint16(Tape->:s, uint16:v) {
+    uint16:n = relay word(s, v);
+    if (n > 2047u16) { fail BadState; }
+    pass n;
+};
+
+func:block = NIL(Tape->:s, uint8[]:bytes) {
+    if (s.bytes.len - s.at < bytes.len) { fail BadState; }
+    if (s.reading) {
+        for (int64:i in 0i64...bytes.len) { bytes[i] = s.bytes[s.at + i]; }
+    } else {
+        for (int64:i in 0i64...bytes.len) { s.bytes[s.at + i] = bytes[i]; }
+    }
+    s.at = s.at + bytes.len;
+    pass NIL;
+};
+
+func:processor = NIL(Tape->:s, Cpu->:c) {
+    c.a = relay octet(s, c.a);
+    c.f = raw flags_from(relay octet(s, raw flags_byte(c.f)));
+    c.b = relay octet(s, c.b);
+    c.c = relay octet(s, c.c);
+    c.d = relay octet(s, c.d);
+    c.e = relay octet(s, c.e);
+    c.h = relay octet(s, c.h);
+    c.l = relay octet(s, c.l);
+    c.sp = relay word(s, c.sp);
+    c.pc = relay word(s, c.pc);
+    c.ime = relay bit(s, c.ime);
+    c.ei_delay = relay bit(s, c.ei_delay);
+    uint8:mode = pick (c.mode) {
+        (Mode.Running) { give 0u8; }, (Mode.Halted) { give 1u8; },
+        (Mode.Stopped) { give 2u8; }, (Mode.Locked) { give 3u8; }
+    };
+    pick (relay octet(s, mode)) {
+        (0u8) { c.mode = Mode.Running; }, (1u8) { c.mode = Mode.Halted; },
+        (2u8) { c.mode = Mode.Stopped; }, (3u8) { c.mode = Mode.Locked; },
+        (*) { fail BadState; }
+    }
+    c.halt_bug = relay bit(s, c.halt_bug);
+    c.woken = relay bit(s, c.woken);
+    c.stop_skips = relay bit(s, c.stop_skips);
+    c.interrupted = relay bit(s, c.interrupted);
+    pass NIL;
+};
+
+func:cartridge_state = NIL(Tape->:s, Cartridge->:c, int64:cycles) {
+    relay block(s, c.ram[0i64...c.ram.len]);
+    c.ram_on = relay bit(s, c.ram_on);
+    c.bank_low = relay octet(s, c.bank_low);
+    c.bank_high = relay octet(s, c.bank_high);
+    c.ram_select = relay octet(s, c.ram_select);
+    c.advanced = relay bit(s, c.advanced);
+    // Bank offsets are always derived from the actual chips and the registers.
+    if (s.reading) { drop point(c); }
+    c.clock.seconds = relay small(s, c.clock.seconds, 63u8);
+    c.clock.minutes = relay small(s, c.clock.minutes, 63u8);
+    c.clock.hours = relay small(s, c.clock.hours, 31u8);
+    c.clock.days = relay word(s, c.clock.days);
+    if (c.clock.days > 511u16) { fail BadState; }
+    c.clock.halted = relay bit(s, c.clock.halted);
+    c.clock.carry = relay bit(s, c.clock.carry);
+    c.clock.part = relay within(s, c.clock.part, 0i64, 1048575i64);
+    c.clock.seen = relay within(s, c.clock.seen, 0i64, cycles);
+    relay block(s, c.clock.latched[0i64...5i64]);
+    c.clock.armed = relay bit(s, c.clock.armed);
+    pass NIL;
+};
+
+func:drawing = NIL(Tape->:s, Drawing->:d) {
+    d.line = relay within(s, d.line, 0i64, 143i64);
+    d.unshown = relay bit(s, d.unshown);
+    d.busy = relay bit(s, d.busy);
+    d.found = relay within(s, d.found, 0i64, 10i64);
+    for (int64:i in 0i64...10i64) {
+        d.objects[i].x = relay octet(s, d.objects[i].x);
+        d.objects[i].at = relay within(s, d.objects[i].at, 0i64, 156i64);
+        d.objects[i].drawn = relay bit(s, d.objects[i].drawn);
+    }
+    d.next = relay within(s, d.next, -1i64, 9i64);
+    d.taken = relay octet(s, d.taken);
+    d.object_low = relay octet(s, d.object_low);
+    d.over.low = relay octet(s, d.over.low);
+    d.over.high = relay octet(s, d.over.high);
+    d.over.second = relay octet(s, d.over.second);
+    d.over.behind = relay octet(s, d.over.behind);
+    d.x = relay small(s, d.x, 167u8);
+    d.gone = relay octet(s, d.gone);
+    d.scrolled = relay bit(s, d.scrolled);
+    d.flowing = relay bit(s, d.flowing);
+    d.step = relay octet(s, d.step);
+    d.tile = relay octet(s, d.tile);
+    d.ready.low = relay octet(s, d.ready.low);
+    d.ready.high = relay octet(s, d.ready.high);
+    d.row.low = relay octet(s, d.row.low);
+    d.row.high = relay octet(s, d.row.high);
+    d.reached = relay bit(s, d.reached);
+    d.reached_lit = relay bit(s, d.reached_lit);
+    d.inside = relay bit(s, d.inside);
+    d.carried = relay bit(s, d.carried);
+    d.window_row = relay octet(s, d.window_row);
+    d.window_tile = relay octet(s, d.window_tile);
+    d.late_chance = relay octet(s, d.late_chance);
+    d.blank_dot = relay bit(s, d.blank_dot);
+    uint8:source = pick (d.leaving.from) {
+        (Source.None) { give 0u8; }, (Source.Background) { give 1u8; },
+        (Source.Object) { give 2u8; }, (Source.SecondObject) { give 3u8; }
+    };
+    pick (relay octet(s, source)) {
+        (0u8) { d.leaving.from = Source.None; }, (1u8) { d.leaving.from = Source.Background; },
+        (2u8) { d.leaving.from = Source.Object; }, (3u8) { d.leaving.from = Source.SecondObject; },
+        (*) { fail BadState; }
+    }
+    d.leaving.colour = relay octet(s, d.leaving.colour);
+    d.leaving.under = relay octet(s, d.leaving.under);
+    d.leaving.at = relay within(s, d.leaving.at, 0i64, 23039i64);
+    d.leaving.leftmost = relay bit(s, d.leaving.leftmost);
+    pass NIL;
+};
+
+func:picture = NIL(Tape->:s, Ppu->:p) {
+    relay block(s, p.video.vram[0i64...p.video.vram.len]);
+    relay block(s, p.video.oam[0i64...160i64]);
+    relay block(s, p.video.screen[0i64...p.video.screen.len]);
+    if (s.reading) {
+        for (int64:i in 0i64...p.video.screen.len) { if (p.video.screen[i] > 3u8) { fail BadState; } }
+    }
+    p.video.lcdc = relay octet(s, p.video.lcdc);
+    p.video.scy = relay octet(s, p.video.scy);
+    p.video.scx = relay octet(s, p.video.scx);
+    p.video.wy = relay octet(s, p.video.wy);
+    p.video.wx = relay octet(s, p.video.wx);
+    p.video.bgp.now = relay octet(s, p.video.bgp.now);
+    p.video.bgp.before = relay octet(s, p.video.bgp.before);
+    p.video.obp0.now = relay octet(s, p.video.obp0.now);
+    p.video.obp0.before = relay octet(s, p.video.obp0.before);
+    p.video.obp1.now = relay octet(s, p.video.obp1.now);
+    p.video.obp1.before = relay octet(s, p.video.obp1.before);
+    p.video.repainted = relay bit(s, p.video.repainted);
+    relay drawing(s, @p.drawing);
+    p.line = relay within(s, p.line, 0i64, 153i64);
+    p.dot = relay within(s, p.dot, 0i64, 455i64);
+    p.quiet = relay within(s, p.quiet, 0i64, 456i64);
+    p.first_line = relay bit(s, p.first_line);
+    p.first_frame = relay bit(s, p.first_frame);
+    p.frames = relay wide(s, p.frames);
+    p.ly = relay octet(s, p.ly);
+    p.mode = relay small(s, p.mode, 3u8);
+    p.lyc = relay octet(s, p.lyc);
+    p.compared = relay wide(s, p.compared);
+    p.match = relay bit(s, p.match);
+    p.shut.oam_read = relay bit(s, p.shut.oam_read);
+    p.shut.oam_write = relay bit(s, p.shut.oam_write);
+    p.shut.vram_read = relay bit(s, p.shut.vram_read);
+    p.shut.vram_write = relay bit(s, p.shut.vram_write);
+    p.enabled = relay octet(s, p.enabled);
+    p.conditions = relay octet(s, p.conditions);
+    p.line_high = relay bit(s, p.line_high);
+    p.requested = relay octet(s, p.requested);
+    p.unseen = relay octet(s, p.unseen);
+    p.early = relay bit(s, p.early);
+    pass NIL;
+};
+
+func:length_state = NIL(Tape->:s, Length->:l) {
+    // The channel determines the maximum length.
+    l.left = relay within(s, l.left, 0i64, l.whole);
+    l.counts = relay bit(s, l.counts);
+    pass NIL;
+};
+
+func:envelope_state = NIL(Tape->:s, Envelope->:e) {
+    e.set = relay octet(s, e.set);
+    e.volume = relay small(s, e.volume, 15u8);
+    e.left = relay octet(s, e.left);
+    e.moving = relay bit(s, e.moving);
+    pass NIL;
+};
+
+func:square_state = NIL(Tape->:s, Square->:q) {
+    q.playing = relay bit(s, q.playing);
+    relay length_state(s, @q.length);
+    relay envelope_state(s, @q.envelope);
+    q.duty = relay octet(s, q.duty);
+    q.period = relay period(s, q.period);
+    q.left = relay wide(s, q.left);
+    q.at = relay small(s, q.at, 7u8);
+    q.high = relay bit(s, q.high);
+    q.stepped = relay bit(s, q.stepped);
+    q.slide = relay octet(s, q.slide);
+    q.slid = relay period(s, q.slid);
+    q.wait = relay octet(s, q.wait);
+    q.slides = relay bit(s, q.slides);
+    q.fell = relay bit(s, q.fell);
+    q.ends = relay octet(s, q.ends);
+    pass NIL;
+};
+
+// Keep the resampler's history, including the tail of each jump. The interpolation
+// table is constant. Only bytes up to count are part of the pending output.
+func:mix_state = NIL(Tape->:s, Samples->:a) {
+    a.wanted = relay bit(s, a.wanted);
+    a.at = relay within(s, a.at, 0i64, 16383i64);
+    a.left = relay wide(s, a.left);
+    a.right = relay wide(s, a.right);
+    a.connected = relay bit(s, a.connected);
+    a.jumps = relay wide(s, a.jumps);
+    for (int64:i in 0i64...32i64) {
+        a.left_jumps[i] = relay wide(s, a.left_jumps[i]);
+        a.right_jumps[i] = relay wide(s, a.right_jumps[i]);
+    }
+    a.next = relay within(s, a.next, 0i64, 31i64);
+    a.left_sum = relay wide(s, a.left_sum);
+    a.right_sum = relay wide(s, a.right_sum);
+    a.left_charge = relay wide(s, a.left_charge);
+    a.right_charge = relay wide(s, a.right_charge);
+    a.count = relay within(s, a.count, 0i64, ROOM);
+    pass relay block(s, a.bytes[0i64...a.count * 4i64]);
+};
+
+func:audio_state = NIL(Tape->:s, Apu->:a) {
+    a.awake = relay bit(s, a.awake);
+    a.volume = relay octet(s, a.volume);
+    a.panning = relay octet(s, a.panning);
+    relay square_state(s, @a.one);
+    relay square_state(s, @a.two);
+    relay length_state(s, @a.wave.length);
+    a.wave.playing = relay bit(s, a.wave.playing);
+    a.wave.powered = relay bit(s, a.wave.powered);
+    a.wave.loudness = relay octet(s, a.wave.loudness);
+    a.wave.period = relay period(s, a.wave.period);
+    a.wave.left = relay wide(s, a.wave.left);
+    a.wave.at = relay small(s, a.wave.at, 31u8);
+    a.wave.pair = relay octet(s, a.wave.pair);
+    a.wave.reading = relay bit(s, a.wave.reading);
+    relay block(s, a.wave.ram[0i64...16i64]);
+    relay length_state(s, @a.noise.length);
+    relay envelope_state(s, @a.noise.envelope);
+    a.noise.playing = relay bit(s, a.noise.playing);
+    a.noise.speed = relay octet(s, a.noise.speed);
+    a.noise.bits = relay word(s, a.noise.bits);
+    a.noise.left = relay octet(s, a.noise.left);
+    a.noise.count = relay word(s, a.noise.count);
+    a.step = relay small(s, a.step, 7u8);
+    a.idle = relay bit(s, a.idle);
+    pass relay mix_state(s, @a.samples);
+};
+
+func:transfer = NIL(Tape->:s, Cpu->:c, Machine->:m) {
+    relay processor(s, c);
+    m.cycles = relay within(s, m.cycles, 0i64, 1000000000000000i64);
+    relay cartridge_state(s, @m.cart, m.cycles);
+    relay picture(s, @m.ppu);
+    relay audio_state(s, @m.apu);
+    relay block(s, m.wram[0i64...m.wram.len]);
+    relay block(s, m.hram[0i64...128i64]);
+    m.timer.counter = relay word(s, m.timer.counter);
+    m.timer.tima = relay octet(s, m.timer.tima);
+    m.timer.tma = relay octet(s, m.timer.tma);
+    m.timer.tac = relay octet(s, m.timer.tac);
+    m.timer.overflowed = relay bit(s, m.timer.overflowed);
+    m.timer.loading = relay bit(s, m.timer.loading);
+    m.serial.data = relay octet(s, m.serial.data);
+    m.serial.busy = relay bit(s, m.serial.busy);
+    m.serial.internal = relay bit(s, m.serial.internal);
+    m.serial.left = relay octet(s, m.serial.left);
+    m.serial.sending = relay octet(s, m.serial.sending);
+    bool:sent = relay bit(s, m.serial.sent != NIL);
+    if (sent) { m.serial.sent = relay octet(s, m.serial.sent ?? 0u8); }
+    m.joypad.held = relay octet(s, m.joypad.held);
+    m.joypad.rows = relay octet(s, m.joypad.rows);
+    m.dma.source = relay octet(s, m.dma.source);
+    m.dma.wait = relay octet(s, m.dma.wait);
+    m.dma.next = relay within(s, m.dma.next, 0i64, 160i64);
+    m.dma.page = relay octet(s, m.dma.page);
+    m.dma.busy = relay bit(s, m.dma.busy);
+    m.dma.byte = relay octet(s, m.dma.byte);
+    m.requested = relay octet(s, m.requested);
+    m.enabled = relay octet(s, m.enabled);
+    m.late = relay octet(s, m.late);
+    m.counted = relay word(s, m.counted);
+    m.stopped = relay bit(s, m.stopped);
+    pass NIL;
+};
+
+// The ROM hash is of the cartridge as the DMG sees it, including FF padding.
+pub func:rom_id = string(Cartridge->:cart) never fails {
+    pass raw sha256_hex(string_from_bytes(cart.rom.ptr, cart.rom.len));
+};
+
+// Magic and version, ROM identity, payload, then a checksum of all three.
+pub func:snapshot_write = string(Cpu->:cpu, Machine->:m, string:id) {
+    Tape:s = Tape{ bytes: buffer_new(SPACE + m.cart.ram.len), at: 0i64, reading: false };
+    relay transfer(@s, cpu, m);
+    string:body = MAGIC + id + relay string_slice(string_from_bytes(s.bytes.ptr, s.bytes.len), 0i64, s.at);
+    pass body + raw sha256_hex(body);
+};
+
+pub func:snapshot_read = Snapshot(string:file, Cartridge->:cart, string:id) {
+    int64:over = file.len - HASH;
+    if (over < HEADER || over > HEADER + SPACE + cart.ram.len) { fail BadState; }
+    if (!string_equals(relay string_slice(file, 0i64, 8i64), MAGIC)) { fail OtherVersion; }
+    string:body = relay string_slice(file, 0i64, over);
+    if (!string_equals(raw sha256_hex(body), relay string_slice(file, over, file.len))) { fail BadState; }
+    if (!string_equals(relay string_slice(file, 8i64, HEADER), id)) { fail OtherRom; }
+    Tape:s = Tape{ bytes: buffer_new(over - HEADER), at: 0i64, reading: true };
+    for (int64:i in 0i64...s.bytes.len) { s.bytes[i] = body.ptr[i + HEADER]; }
+    Cpu:cpu = raw cpu_after_boot(0u8);
+    Cartridge:fresh = relay cartridge_from(cart.rom[0i64...cart.rom.len]);
+    Machine:m = raw machine_after_boot(move(fresh));
+    relay transfer(@s, @cpu, @m);
+    if (s.at != s.bytes.len) { fail BadState; }
+    pass Snapshot{ cpu: cpu, machine: move(m) };
+};

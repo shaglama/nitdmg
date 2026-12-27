@@ -1,0 +1,194 @@
+// A state must resume the same execution, including pixels and sound, even mid-line.
+mod:player;
+
+use "../../.nitpick/lib/nio.npk".*;
+use "../../.nitpick/lib/nhash.npk".{sha256_hex};
+use "../../run/linux.npk".{NameTooLong};
+use "../../run/menu.npk".*;
+use "../../run/settings.npk".*;
+use "../../run/browser.npk".*;
+use "../../run/savefile.npk".*;
+use "../../.nitpick/lib/nfs.npk".{EFsPath, EFsIndex, EFsRecord};
+use "../../run/controller.npk".*;
+use "../../run/keyboard.npk".*;
+use "../../src/joypad.npk".*;
+use "../../run/snapshot.npk".*;
+use "../../run/game.npk".{load};
+use "../../src/save.npk".{SaveWrongSize};
+use "../../src/apu.npk".{apu_listen};
+use "../../src/cartridge.npk".*;
+use "../../src/bus.npk".{Bus};
+use "../../src/machine.npk".*;
+use "../../src/cpu.npk".*;
+use "../tally.npk".*;
+
+error:TestFailed;
+
+func:snapshots = NIL(Tally->:t, NioW->:out) {
+    Cartridge:cart = relay load("roms/carbon-core/carbon-core.gb");
+    Cpu:c = raw cpu_after_boot(cart.rom[014Dhexi64]);
+    string:id = raw rom_id(@cart);
+    Machine:m = raw machine_after_boot(move(cart));
+    drop apu_listen(@m.apu, m.cycles);
+    for (int64:i in 0i64...200000i64) { drop cpu_step(@c, @m); }
+    m.apu.samples.count = 0i64;
+    for (int64:i in 0i64...20000i64) {
+        drop cpu_step(@c, @m);
+        if (m.ppu.mode == 3u8 && m.ppu.dot > 140i64) { break; }
+    }
+    relay check(t, out, "a line is being drawn", m.ppu.mode == 3u8);
+    string:file = relay snapshot_write(@c, @m, id);
+    Snapshot:r = relay snapshot_read(file, @m.cart, id);
+    relay check(t, out, "the same state comes back", string_equals(file, relay snapshot_write(@r.cpu, @r.machine, id)));
+    for (int64:i in 0i64...30000i64) {
+        drop cpu_step(@c, @m);
+        drop cpu_step(@r.cpu, @r.machine);
+    }
+    relay check(t, out, "30,000 more steps give identical states and audio",
+        string_equals(relay snapshot_write(@c, @m, id), relay snapshot_write(@r.cpu, @r.machine, id)));
+    Result<Snapshot>:other = snapshot_read(file, @m.cart, "a different game");
+    relay check(t, out, "another ROM", other.is_error);
+    Result<Snapshot>:short = snapshot_read(relay string_slice(file, 0i64, file.len - 1i64), @m.cart, id);
+    relay check(t, out, "a short file", short.is_error);
+    string:body = relay string_slice(file, 0i64, file.len - 64i64);
+    string:bad = body + "x";
+    Result<Snapshot>:extra = snapshot_read(bad + raw sha256_hex(bad), @m.cart, id);
+    relay check(t, out, "trailing data even with a valid checksum", extra.is_error);
+    string:bad_bit = (relay string_slice(body, 0i64, 84i64)) + "!" + (relay string_slice(body, 85i64, body.len));
+    Result<Snapshot>:invalid = snapshot_read(bad_bit + raw sha256_hex(bad_bit), @m.cart, id);
+    relay check(t, out, "an invalid CPU boolean even with a valid checksum", invalid.is_error);
+    pass NIL;
+};
+
+func:banks = NIL(Tally->:t, NioW->:out) {
+    buffer:rom = buffer_new(65536i64);
+    rom[0147hexi64] = 10hexu8;
+    rom[0149hexi64] = 4u8;
+    rom[0C000hexi64] = 77u8;
+    Cartridge:cart = relay cartridge_from(rom[0i64...rom.len]);
+    string:id = raw rom_id(@cart);
+    Machine:m = raw machine_after_boot(move(cart));
+    Cpu:c = raw cpu_after_boot(0u8);
+    c.mode = Mode.Halted;
+    drop m.write(0u16, 10u8);
+    drop m.write(2000hexu16, 3u8);
+    drop m.write(4000hexu16, 7u8);
+    drop m.write(0A000hexu16, 42u8);
+    m.cart.clock.seconds = 46u8;
+    m.cart.clock.part = 1234i64;
+    drop m.write(6000hexu16, 0u8);
+    m.wram[140i64] = 95u8;
+    m.serial.sent = 61u8;
+    drop m.write(0FF46hexu16, 0C0hexu8);
+    for (int64:i in 0i64...80i64) { drop m.idle(); }
+    string:file = relay snapshot_write(@c, @m, id);
+    Snapshot:r = relay snapshot_read(file, @m.cart, id);
+    Machine->:copy = @r.machine;
+    relay check(t, out, "HALT, serial and an armed clock", r.cpu.mode == Mode.Halted &&
+        (copy.serial.sent ?? 0u8) == 61u8 && copy.cart.clock.armed && copy.cart.clock.part == 1234i64);
+    for (int64:i in 0i64...100i64) { drop copy.idle(); }
+    relay check(t, out, "DMA finishes the copy", copy.ppu.video.oam[140i64] == 95u8);
+    relay check(t, out, "ROM and RAM bank registers", raw copy.read(4000hexu16) == 77u8 && raw copy.read(0A000hexu16) == 42u8);
+    drop copy.write(6000hexu16, 1u8);
+    drop copy.write(4000hexu16, 8u8);
+    pass relay check(t, out, "clock latches", raw copy.read(0A000hexu16) == 46u8);
+};
+
+func:gamepads = NIL(Tally->:t, NioW->:out) {
+    Pad:p = raw pad_new();
+    Keyboard:k = raw keyboard_new();
+    p.map.buttons[0i64] = 110hexu16;
+    relay check(t, out, "a tablet is skipped", !(raw is_gamepad(@p.map)));
+    p.map.buttons[0i64] = 130hexu16;
+    p.map.buttons[1i64] = 131hexu16;
+    p.map.buttons[2i64] = 136hexu16;
+    p.map.buttons[3i64] = 223hexu16;
+    p.map.axes[3i64] = 17u8;
+    relay check(t, out, "a pad is found", raw is_gamepad(@p.map));
+    discard(raw pad_event(@p, @k, 1u8, 0u8, 1i64, false));
+    discard(raw pad_event(@p, @k, 1u8, 0u8, 0i64, false));
+    relay check(t, out, "short gamepad tap", raw keyboard_look(@k) == A && raw keyboard_look(@k) == 0u8);
+    discard(raw pad_event(@p, @k, 2u8, 3u8, -32767i64, false));
+    discard(raw pad_event(@p, @k, 2u8, 0u8, 32000i64, false));
+    discard(raw pad_event(@p, @k, 1u8, 3u8, 1i64, false));
+    discard(raw pad_event(@p, @k, 2u8, 0u8, 200i64, false));
+    discard(raw keyboard_look(@k));
+    relay check(t, out, "stick centres with the cross held", raw keyboard_look(@k) == (UP | RIGHT));
+    drop keyboard_learn(@k, 10u8, 0i64, 0FF51hexu32);
+    discard(raw keyboard_press(@k, 10u8));
+    relay check(t, out, "keyboard wins the last press", raw keyboard_look(@k) == (UP | LEFT));
+    drop keyboard_release(@k, 10u8);
+    relay check(t, out, "and the cross returns", raw keyboard_look(@k) == (UP | RIGHT));
+    relay check(t, out, "only a real press opens the menu",
+        raw pad_event(@p, @k, 81hexu8, 2u8, 1i64, false) == Command.Nothing &&
+        raw pad_event(@p, @k, 1u8, 2u8, 1i64, false) == Command.Menu);
+    drop keyboard_let_go(@k);
+    discard(raw pad_event(@p, @k, 1u8, 1u8, 1i64, true));
+    relay check(t, out, "no background input", raw keyboard_look(@k) == 0u8);
+    k.focused = true;
+    discard(raw pad_event(@p, @k, 1u8, 1u8, 0i64, true));
+    discard(raw pad_event(@p, @k, 1u8, 1u8, 1i64, true));
+    pass relay check(t, out, "swapped face buttons", raw keyboard_look(@k) == A);
+};
+
+func:folders = NIL(Tally->:t, NioW->:out) {
+    Settings:s = relay parse_settings("saves=/a b=c\nslot=9\nscale=99\nroms=relative\nswap=true");
+    relay check(t, out, "preferences", string_equals(s.saves, "/a b=c") && s.slot == 9i64 &&
+        s.roms.len == 0i64 && s.scale == 0i64 && s.swap);
+    Menu:menu = raw menu_new(raw settings_new(), false);
+    relay menu_draw(@menu, "", -1i64);
+    discard(relay menu_press(@menu, Command.Nothing, DOWN));
+    discard(relay menu_press(@menu, Command.Nothing, START));
+    relay menu_draw(@menu, "", 1i64);
+    relay check(t, out, "settings from the launcher", menu.page == Page.Options);
+    Browser:b = relay browse("", Purpose.Roms, false);
+    relay check(t, out, "a folder can be chosen or reset", b.entries[0i64].kind == Kind.Here && b.entries[1i64].kind == Kind.Default);
+    Browser:r = relay browse(b.path + "/roms/carbon-core", Purpose.Open, false);
+    bool:found = false;
+    for (int64:i in 0i64...r.entries.count) {
+        if (r.entries[i].kind == Kind.Game && string_equals(r.entries[i].name, "carbon-core.gb")) { found = true; }
+    }
+    relay check(t, out, "the game can be found", found);
+    relay check(t, out, "one-letter game", string_equals(relay path_beside("a.gb", ".sav"), "a.sav"));
+    pass relay check(t, out, "shared folder", string_equals(relay game_path("here/a.gb", "/tmp", "0123456789abcdef", ".sav"),
+        "/tmp/a-0123456789abcdef.sav"));
+};
+
+func:main = int32(cstring[]:_~argv) {
+    NioW:out = raw nio_stdout();
+    Tally:t = raw tally();
+    snapshots(@t, @out) ?! TestFailed;
+    banks(@t, @out) ?! TestFailed;
+    gamepads(@t, @out) ?! TestFailed;
+    folders(@t, @out) ?! TestFailed;
+    total(@t, @out, "player") ?! TestFailed;
+    if (t.failed != 0i64) { exit 1i32; }
+    exit 0i32;
+};
+
+func:failsafe = int32(Error:e) {
+    pick (e) {
+        (save.SaveWrongSize, IoEof, BadPath, nfs.EFsPath, nfs.EFsIndex, nfs.EFsRecord, savefile.SaveUnreadable, savefile.SaveInUse) { exit 3i32; },
+        (TestFailed, linux.NameTooLong) { exit 1i32; },
+        (cartridge.CartridgeTooShort, cartridge.CartridgeTooLong, cartridge.CartridgeUnknown,
+         snapshot.BadState, snapshot.OtherRom, snapshot.OtherVersion) { exit 2i32; },
+        (IntOverflow)        { exit 20i32; },
+        (OutOfBounds)        { exit 21i32; },
+        (ShiftRange)         { exit 22i32; },
+        (DivByZero)          { exit 23i32; },
+        (DivOverflow)        { exit 24i32; },
+        (RequiresViolated)   { exit 25i32; },
+        (EnsuresViolated)    { exit 26i32; },
+        (DecreasesViolated)  { exit 27i32; },
+        (HeapOom)            { exit 28i32; },
+        (HeapBadRequest)     { exit 29i32; },
+        (WildLeak)           { exit 30i32; },
+        (Unreachable)        { exit 31i32; },
+        (StackExhausted)     { exit 32i32; },
+        (MachineFault)       { exit 33i32; },
+        (LimitViolated)      { exit 34i32; },
+        (InvariantViolated)  { exit 35i32; },
+        (*)                  { exit 99i32; }
+    }
+    exit 99i32;
+};

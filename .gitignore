@@ -8,6 +8,10 @@
 *.gb
 *.gbc
 *.sav
+*.sav.lock
+*.sav.new
+*.state
+*.state.new.*
 !/roms/carbon-core/carbon-core.gb
 /roms/*/build/
 /roms/*/*.map

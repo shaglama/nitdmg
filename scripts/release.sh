@@ -30,7 +30,7 @@ nitdmg $version: an emulator for the original Game Boy, written in Nitpick.
 https://github.com/shaglama/nitdmg
 
 
-To play Carbon Core, the game that comes with it:
+Run ./play to browse for a ROM and set your folders, or start Carbon Core directly.
 
     ./play roms/carbon-core/carbon-core.gb
 
@@ -40,8 +40,10 @@ To play Carbon Core, the game that comes with it:
   Enter                        START
   Backspace, or right Shift    SELECT
   P                            pause, and go on
+  F10                          menu
+  F5 / F9                      save / load the selected state slot
   F12                          save a picture beside the ROM
-  Escape                       end the game
+  Escape                       back in a menu, quit during play
 
   --scale N    start with the picture N times a Game Boy's
   --silent     no sound
@@ -51,7 +53,15 @@ It needs 64-bit x86 Linux and an X11 display on the same computer. Desktops with
 nearly all have one, called Xwayland. The sound goes to PulseAudio or PipeWire. There's
 nothing else to install.
 
-A game that saves keeps its save beside the ROM: game.gb has game.sav.
+Choose with Enter or A, go back with Escape or B. Use Left and Right on State slot
+to pick one of nine slots. Loading a state also rewinds the cartridge RAM that goes
+into the battery save. Saves default to game.sav and game.1.state beside game.gb.
+
+Settings remembers folders, sound, scale and pad buttons in nitdmg.conf in your
+XDG configuration directory. A new battery folder applies when opening a game.
+
+On a Linux joydev gamepad, use the D-pad or left stick, south and east for A and B,
+Start and Select, Guide or left shoulder for the menu and right shoulder for pause.
 
 ./nitdmg runs a ROM with no window, as fast as it goes:
 

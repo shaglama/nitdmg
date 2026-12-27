@@ -1,4 +1,4 @@
-// The file a cartridge's save is kept in, beside the ROM: `game.gb` has `game.sav`.
+// A cartridge's battery save. By default, game.gb has game.sav beside it.
 //
 // A SAVE IS NEVER HALF WRITTEN. The new one goes to a file of its own, `game.sav.new`, and
 // on to the disk. Only then does it take the old one's name, which happens in one step. So
@@ -14,6 +14,7 @@
 
 mod:savefile;
 
+use "../.nitpick/lib/nsys.npk".{sys_pid_tag};
 use "../src/cartridge.npk".*;
 use "../src/machine.npk".*;
 use "../src/save.npk".*;
@@ -29,7 +30,7 @@ fixed int64:LONG = 600i64;
 pub struct:SaveFile = {
     bool:kept;                  // false when the cartridge has no battery, and there's nothing to do
     string:path;
-    string:folder;
+    OwnedFd:lock;               // also lock a shared save across copies of the ROM
     OwnedFd:rom;                // held so that nobody else plays it
     bool:waiting;               // there's something to write
     int64:quiet;                // frames since the game last changed it
@@ -38,19 +39,35 @@ pub struct:SaveFile = {
 };
 
 // The path up to the last `/` and with it, and the path without its `.gb` or the like.
-func:folder_of = string(string:path) {
+func:base_at = int64(string:path) never fails {
     int64:n = path.len;
     while (n > 0i64 && path.ptr[n - 1i64] != 47u8) decreases n { n = n - 1i64; }
+    pass n;
+};
+pub func:name_of = string(string:path) {
+    pass relay string_slice(path, raw base_at(path), path.len);
+};
+pub func:folder_of = string(string:path) {
+    int64:n = raw base_at(path);
     if (n == 0i64) { pass "./"; }
     pass relay string_slice(path, 0i64, n);
 };
 pub func:path_beside = string(string:rom, string:ending) {
-    int64:start = (relay folder_of(rom)).len;
+    int64:start = raw base_at(rom);
     int64:n = rom.len;
     while (n > start && rom.ptr[n - 1i64] != 46u8) decreases n { n = n - 1i64; }
     // No `.`, or a name that begins with its only one, has no ending to lose.
     if (n <= start + 1i64) { pass rom + ending; }
     pass (relay string_slice(rom, 0i64, n - 1i64)) + ending;
+};
+
+// Distinct ROMs may have the same file name in separate folders. Keep them
+// distinct when the user chooses a common folder for saves or states.
+pub func:game_path = string(string:rom, string:folder, string:id, string:ending) {
+    if (folder.len == 0i64) { pass relay path_beside(rom, ending); }
+    string:base = relay path_beside(relay name_of(rom), "");
+    if (base.len > 200i64) { base = relay string_slice(base, 0i64, 200i64); }
+    pass folder + "/" + base + "-" + (relay string_slice(id, 0i64, 16i64)) + ending;
 };
 
 func:opened = OwnedFd(string:path, oflags:how) {
@@ -59,39 +76,46 @@ func:opened = OwnedFd(string:path, oflags:how) {
 };
 
 // Brings back the save of a cartridge that hasn't run yet, if it has one.
-pub func:save_begin = SaveFile(string:rom, Cartridge->:c) {
+pub func:save_begin = SaveFile(string:rom, Cartridge->:c, string:folder, string:id) {
     bool:kept = c.has_battery && (c.ram.len != 0i64 || c.has_clock);
     OwnedFd:file = relay opened(rom, O_RDONLY);
-    string:path = relay path_beside(rom, ".sav");
+    string:path = relay game_path(rom, folder, id, ".sav");
+    OwnedFd:lock = own_fd((-1i32) =>! fd);
     if (kept) {
         // Some network disks can't do this. Better to play without it than not at all.
         if (!(take(@file) ?| true)) { fail SaveInUse; }
-        Result<string>:old_one = read_file(relay to_cstring(path));
+        if (folder.len != 0i64) {
+            lock = relay opened(path + ".lock", ((O_RDONLY | O_CREAT) | O_NOFOLLOW) | O_NONBLOCK);
+            if (!(take(@lock) ?| true)) { fail SaveInUse; }
+        }
+        Result<string>:old_one = read_limited(path, 131120i64);
         if (!old_one.is_error) { relay save_restore(c, string_bytes(old_one.value), relay wall_clock()); }
         else if (old_one.err != NotFound) { fail SaveUnreadable; }
     }
     pass SaveFile{
-        kept: kept, path: move(path), folder: relay folder_of(rom), rom: move(file),
+        kept: kept, path: move(path), lock: move(lock), rom: move(file),
         waiting: false, quiet: 0i64, since: 0i64, failing: false
     };
 };
 
-func:write_whole = NIL(SaveFile->:f, fixed uint8[]:image) {
-    string:fresh = f.path + ".new";
-    OwnedFd:file = relay opened(fresh, (O_WRONLY | O_CREAT) | O_TRUNC);
+func:write_whole = NIL(string:path, string:fresh, fixed uint8[]:image) {
+    OwnedFd:file = relay opened(fresh, (((O_WRONLY | O_CREAT) | O_TRUNC) | O_NOFOLLOW) | O_NONBLOCK);
     int64:sent = 0i64;
     while (sent < image.len) unbounded {            // until it's all written, or can't be
         fixed uint8[]:rest = image[sent...image.len];
         Result<int64>:n = write(file.value, rest.ptr, rest.len);
-        if (!n.is_error) { sent = sent + n.value; }
+        if (!n.is_error) {
+            if (n.value == 0i64) { fail IoEof; }
+            sent = sent + n.value;
+        }
         else if (n.err != Interrupted) { fail n.err; }
     }
     relay to_disk(@file);
     relay close(release_fd(move(file)));
-    relay rename_over(fresh, f.path);
+    relay rename_over(fresh, path);
     // The save is in place now. The new name is on the disk once the folder is, and where a
     // folder can't be written out like that, the kernel does it in its own time.
-    Result<OwnedFd>:folder = opened(f.folder, O_RDONLY | O_DIRECTORY);
+    Result<OwnedFd>:folder = opened(relay folder_of(path), O_RDONLY | O_DIRECTORY);
     if (!folder.is_error) {
         OwnedFd:list = move(folder.value);
         to_disk(@list) ?| NIL;
@@ -99,11 +123,39 @@ func:write_whole = NIL(SaveFile->:f, fixed uint8[]:image) {
     pass NIL;
 };
 
+// Two players can update settings or a slot independently. Give each its own
+// temporary file. Battery saves already have a single writer under the lock.
+pub func:replace_file = NIL(string:path, string:contents) {
+    string:fresh = path + ".new." + (relay sys_pid_tag());
+    pass relay write_whole(path, fresh, string_bytes(contents));
+};
+
+// Bound input before allocating it. Saves, states and settings have small fixed maxima.
+pub func:read_limited = string(string:path, int64:most) {
+    OwnedFd:file = relay opened(path, O_RDONLY | O_NONBLOCK);
+    buffer:b = buffer_new(most + 1i64);
+    int64:at = 0i64;
+    while (at <= most) unbounded {
+        uint8[]:free = b[at...b.len];
+        Result<int64>:n = read(file.value, free.ptr, free.len);
+        if (n.is_error) {
+            if (n.err == Interrupted) { continue; }
+            if (n.err == IoEof) { break; }
+            fail n.err;
+        }
+        if (n.value == 0i64) { break; }
+        at = at + n.value;
+    }
+    if (at > most) { fail SaveUnreadable; }
+    pass relay string_slice(string_from_bytes(b.ptr, b.len), 0i64, at);
+};
+
 // Writes the save now. What went wrong is tried again later, and `failing` says so.
 pub func:save_now = NIL(SaveFile->:f, Machine->:m) never fails {
     buffer:image = raw save_image(@m.cart, m.cycles, wall_clock() ?| 0i64);
     m.cart.changed = false;
-    Result<NIL>:r = write_whole(f, image[0i64...image.len]);
+    string:fresh = f.path + ".new";
+    Result<NIL>:r = write_whole(f.path, fresh, image[0i64...image.len]);
     f.failing = r.is_error;
     f.waiting = r.is_error;
     f.since = 0i64;

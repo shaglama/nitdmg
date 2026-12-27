@@ -18,7 +18,7 @@ scripts/fetch-roms.sh || { [ $? = 3 ] || exit 1; have_all=0; }
 
 # Every program is built and run both ways: they must agree.
 jobs=
-for program in tests/cpu/sst tests/cpu/control tests/machine/parts tests/sound/sounds run/nitdmg run/play; do
+for program in tests/cpu/sst tests/cpu/control tests/machine/parts tests/sound/sounds tests/window/player run/nitdmg run/play; do
     scripts/build.sh $program.npk & jobs="$jobs $!"
     scripts/build.sh $program.npk -O0 & jobs="$jobs $!"
 done
@@ -39,6 +39,8 @@ gate "the parts around it, optimised" build/parts
 gate "the parts around it, unoptimised" build/parts.O0
 gate "what is heard, optimised" build/sounds
 gate "what is heard, unoptimised" build/sounds.O0
+gate "player features, optimised" build/player
+gate "player features, unoptimised" build/player.O0
 gate "test ROMs, optimised" scripts/roms.sh build/nitdmg
 gate "test ROMs, unoptimised" scripts/roms.sh build/nitdmg.O0
 # Without its optimisations the machine is slower than a real one, so its speed isn't asked for.
@@ -49,7 +51,7 @@ window() {
     return $code
 }
 gate "the window, optimised" window build/play
-gate "the window, unoptimised" window build/play.O0 "picture buttons saves"
+gate "the window, unoptimised" window build/play.O0 "picture buttons saves states menu"
 if command -v z3 >/dev/null 2>&1; then gate "proofs" scripts/prove.sh
 else say "== proofs: SKIPPED, there's no z3 here"; fi
 say "== speed"

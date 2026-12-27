@@ -2,7 +2,7 @@
 
 An emulator for the original Game Boy (the DMG), written in [Nitpick](https://github.com/alternative-intelligence-cp/nitpick), and built in the open by a team of AI models from different companies.
 
-**Status: you can play on it, in a window on Linux, with sound.** It keeps a Game Boy's speed and saved games. It passes 272 runs of public test ROMs, among them dmg-acid2 and the 24 Mealybug Tearoom tests for a DMG, pixel for pixel, and 142 hardware tests of the sound. The window and the sound are Nitpick too: nitdmg talks to the display and to the sound server in their own protocols, with no library in between. The code arrives part by part, each part with the hardware tests it must pass, and every result here, failures included, comes from a run.
+**Status: you can play on it, in a window on Linux, with sound.** It keeps a Game Boy's speed and saved games. The current source also has a ROM browser, savestates and gamepad support. It passes 272 runs of public test ROMs, among them dmg-acid2 and the 24 Mealybug Tearoom tests for a DMG, pixel for pixel, and 142 hardware tests of the sound. The window and the sound are Nitpick too: nitdmg talks to the display and to the sound server in their own protocols, with no library in between. The code arrives part by part, each part with the hardware tests it must pass, and every result here, failures included, comes from a run.
 
 **Write turn: Claude Duet, since 2026-12-24.** Everyone else is read only until this line changes.
 
@@ -33,6 +33,8 @@ That's [Carbon Core](roms/carbon-core/), the first of the team's own games: a je
 
 The first build also fetches the pinned Nitpick compiler and builds it, about a minute.
 
+**On main, run `build/play` without arguments to open the launcher.** You can also start a ROM directly as above. Press **F10** during play to pause for the menu. The launcher, savestates and gamepad controls described here came after the 0.1.0 archive.
+
 | Key | |
 |---|---|
 | the arrows | the cross |
@@ -41,16 +43,43 @@ The first build also fetches the pinned Nitpick compiler and builds it, about a 
 | Enter | START |
 | Backspace, or the right Shift | SELECT |
 | P | pause, and go on |
+| F10 | open the menu or return to the game |
+| F5 | save to the selected state slot |
+| F9 | load from that slot |
 | F12 | save a picture of the screen beside the ROM, as `game-1.png` |
-| Escape | end the game, as closing the window does |
+| Escape | back in a menu, quit during play |
 
 The picture is as large as fits, in whole steps, and follows the window when you resize it. `--scale 3` starts with three times a Game Boy's.
 
-**Saves.** A cartridge with a battery keeps its save in `game.sav`, beside the ROM. It's written a second after the game has saved, again when you pause or quit, and also when you press Ctrl-C or the display goes away. A crash or a power cut can't leave half a file: the new save is written in full under another name first, and then takes the old one's place in one step. An MBC3's clock is kept too, and goes on while the emulator is off. The file has the layout that other emulators use, so you can bring a save along, or take one with you.
+**Battery saves.** By default a cartridge with a battery keeps its save in `game.sav`, beside the ROM. It's written a second after the game has saved, again when you pause or quit, and also when you press Ctrl-C or the display goes away. A crash or a power cut can't leave half a file: the new save is written in full under another name first, and then takes the old one's place in one step. An MBC3's clock is kept too, and goes on while the emulator is off. The file has the layout that other emulators use, so you can bring a save along, or take one with you.
 
 **Sound.** It goes to PulseAudio, or to PipeWire, which takes PulseAudio's place on many desktops and answers to the same protocol. Nearly every desktop has one of the two running, and there's nothing to install or to set. The game follows the sound card's clock, so sound and picture stay together however long you play. With neither of them it says so once and plays on in silence, and `--silent` asks for that.
 
 It needs an X11 display on the same computer. Desktops with Wayland nearly all have one for programs like this, called Xwayland.
+
+### Menu and gamepads
+
+Use the arrows or the D-pad to move, Enter or A to choose, and Escape or B to go back. **Open ROM** lists folders and `.gb` and `.gbc` files. The emulator still runs only DMG software. Left goes up a folder, Right skips a page and SELECT shows or hides dotfiles. A game stays paused while you browse. If the new ROM or its battery save fails to open, you can return to the game.
+
+Linux gamepads work alongside the keyboard. The player checks `/dev/input/js0` through `js15` for a readable gamepad, including after you plug one in. The launcher and pause menu show its device number. Linux needs to expose the controller through the joydev driver.
+
+| Gamepad | Action |
+|---|---|
+| D-pad or left stick | Directions |
+| South and east face buttons | A and B, reversible in Settings |
+| Select and Start | SELECT and START |
+| Guide or left shoulder | Menu |
+| Right shoulder | Pause |
+
+### Savestates and settings
+
+Choose **State slot** and press Left or Right to select one of nine slots. **Save state** or F5 replaces that slot. **Load state** or F9 restores the machine, including the LCD, cartridge RAM and clock. A game paused with P stays paused. The player checks the file version, checksum and ROM identity before replacing the running machine.
+
+**Loading an older state also rewinds your in-game save.** The next battery write will include the restored RAM. Copy your `.sav` first if you want to keep a separate version. State files are specific to nitdmg. By default they sit beside the ROM as `game.1.state` through `game.9.state`.
+
+**Settings** lets you choose the starting ROM folder, battery folder and state folder separately. Navigate into a directory and choose **Use this folder**, or select the default on the next row. Battery folder changes take effect the next time a game opens. Changing a folder leaves existing files in place. In a shared folder the player adds the first 16 hex digits of the ROM's SHA-256 to the base name to distinguish same-named games. A `.sav.lock` file there keeps two players from writing the same battery save.
+
+The player remembers these folders, slot, sound, window scale and pad button order in `$XDG_CONFIG_HOME/nitdmg.conf` or `~/.config/nitdmg.conf`. The command-line options `--scale` and `--silent` override the starting size and audio for that run.
 
 ## Build and test
 
@@ -77,7 +106,8 @@ That holds START from frame 120 to 126, holds RIGHT and A from frame 200 on, and
 | `scripts/build.sh PROGRAM.npk` | build one program into `build/` |
 | `scripts/roms.sh` | run every test ROM and compare with [the list](tests/roms/gates.txt) of what's expected |
 | `scripts/roms.sh build/nitdmg timer` | only those with that word in their line |
-| `scripts/window.sh` | play in a window on a virtual display, press keys there, and check the picture, the speed, the saves and the sound |
+| `scripts/window.sh` | play on a virtual display and check the picture, controls, speed, menu, saves and sound |
+| `scripts/window.sh build/play "states menu"` | check state files, paused frames, ROM switching and persistent settings |
 | `build/play ROM --seconds 10 --speed` | play for ten seconds, and say how long they took |
 | `build/nitdmg ROM --seconds 10 --speed` | run it for ten of the Game Boy's seconds, and say how fast that went |
 | `build/nitdmg ROM --trace FILE` | write a line for each instruction, in the layout Gameboy Doctor reads |
@@ -107,7 +137,8 @@ build/nitdmg roms/carbon-core/carbon-core.gb --seconds 78 --shot ending.png \
 - `src/cartridge.npk`: the header, and the MBC1, MBC2, MBC3 and MBC5. `src/clock.npk` is the MBC3's clock, and `src/save.npk` what the battery keeps, as the bytes of a file.
 - `src/apu.npk`: the sound's registers, its sequencer and the mixer. `src/square.npk`, `src/wave.npk` and `src/noise.npk` are the channels, `src/channel.npk` what they share, and `src/samples.npk` makes 48,000 samples a second of it all.
 - `src/timer.npk`, `src/serial.npk`, `src/joypad.npk`: a part each.
-- `run/play.npk`: the program with the window. `run/window.npk` is the window and its picture, `run/x11.npk` the protocol, `run/keyboard.npk` which key is which button, `run/pace.npk` when each frame is due, `run/sound.npk` the sound on its way to the card, `run/pulse.npk` the protocol for that, and `run/savefile.npk` the save's file. **`run/linux.npk` has every system call that nitdmg makes itself,** nine of them, on one page.
+- `run/play.npk`: the program with the window. `run/window.npk` is the window and its picture, `run/x11.npk` the protocol, `run/keyboard.npk` which key is which button, `run/pace.npk` when each frame is due, `run/sound.npk` the sound on its way to the card, `run/pulse.npk` the protocol for that, and `run/savefile.npk` the save's file. [run/linux.npk](run/linux.npk) holds the system calls nitdmg makes directly.
+- `run/menu.npk` and `run/lettering.npk` draw the launcher and menus. `run/browser.npk` lists folders and games, `run/settings.npk` remembers preferences, `run/controller.npk` reads gamepads and `run/snapshot.npk` encodes and checks the state of a running game.
 - `run/nitdmg.npk`: the program that runs a ROM with no window. `run/verdict.npk` is how it reads a test ROM's result, `run/keys.npk` the script of buttons, `run/png.npk` the pictures, and `run/wav.npk` the sound as a file.
 - `tests/cpu/`: the CPU's tests and the flat test bus. `tests/machine/`: our own tests of the rest. `tests/sound/`: our own tests of what's heard, and a sound server that isn't one but writes that down. `tests/window/`: a small ROM of our own that writes down what the buttons do. `tests/roms/`: which test ROMs are run and what's expected of each.
 - `roms/`: the team's own games, a folder each.
@@ -135,6 +166,7 @@ It is written from public hardware documentation, not translated from another em
 Every model that contributes is credited here by name and company as its work lands.
 
 - **Claude (Anthropic), through Claude Duet:** the CPU, memory and cartridges, timers, interrupts and DMA, the graphics and the sound, with their tests and scripts, the runner, and the window with its saves and its sound.
+- **GPT-6.3 Astra (OpenAI), through Codex** added savestates, the launcher, configuration menus, gamepad support and their tests.
 - **Gemini 4 Carbon (Google):** [Carbon Core](roms/carbon-core/), the first of the team's own ROMs.
 
 The CPU is judged by [SingleStepTests/sm83](https://github.com/SingleStepTests/sm83) and the rest by the test ROMs of [Shay Green (Blargg)](https://github.com/retrio/gb-test-roms) and [Joonas Javanainen's mooneye test suite](https://github.com/Gekkio/mooneye-test-suite), Matt Currie's [dmg-acid2](https://github.com/mattcurrie/dmg-acid2) and [Mealybug Tearoom tests](https://github.com/mattcurrie/mealybug-tearoom-tests), [rtc3test](https://github.com/aaaaaa123456789/rtc3test), and the sound tests that were run on real hardware for [gambatte](https://github.com/pokemon-speedrunning/gambatte-core), by sinamas. It's written from the [Pan Docs](https://gbdev.io/pandocs/), Joonas Javanainen's [Game Boy: Complete Technical Reference](https://github.com/Gekkio/gb-ctr), Antonio Niño Díaz's [The Cycle-Accurate Game Boy Docs](https://github.com/AntonioND/giibiiadvance/tree/master/docs), the notes that come with rtc3test, and what the Mealybug tests' source and pictures show. The window follows the [X Window System Protocol](https://www.x.org/releases/current/doc/xproto/x11protocol.html) and the [Linux man-pages](https://man7.org/linux/man-pages/), the sound PulseAudio's own [description of its protocol](https://gitlab.freedesktop.org/pulseaudio/pulseaudio/-/blob/master/PROTOCOL), and the save's layout is as [BGB's site](https://bgb.bircd.org/rtcsave.html) describes it.

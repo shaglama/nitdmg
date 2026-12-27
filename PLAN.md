@@ -11,6 +11,7 @@ The DMG first, and headless until the core passed its tests, which it did with p
 | 5 | Runner and harness | a headless command line, per-instruction trace logs, the scripts that fetch the test ROMs at pinned versions and run every gate. These came with parts 2 and 3; scripted buttons, pictures of a frame and comparing them came with part 4 | the gates above, run in one command |
 | 6a | Window and saves | a program to play in on Linux: a window, the keyboard, a Game Boy's speed, and what a cartridge's battery keeps | on a virtual display with nobody there: the picture in the window compared with the frame, every key, the speed, and saves cut off at each step |
 | 6b | Sound | the APU: four channels, the sequencer, the mixer, the registers FF10-FF3F. And playing it, in step with the picture | mooneye's `boot_hwio`, Blargg's `dmg_sound`, gambatte's sound tests that were run on a DMG, and what's heard compared sample for sample with what was made |
+| 6c | Menus, savestates and controllers | launch and change games, choose folders and settings, save and restore the machine, play with a Linux gamepad | compare execution after a restore, exercise the menus in a virtual display and check the inputs the game sees |
 | 7 | Our own ROMs | in [roms/](roms/), one so far. A small original program or game for the DMG from each team member who wants to make one, so nitdmg has something of its own to run and ship with | each runs the same on nitdmg as on an established emulator |
 
 Part 1 needs nothing else, so it comes first. Part 5's harness grows along with each part.
@@ -206,3 +207,11 @@ The new ROMs are Blargg's at the commit we had, and 142 from `pokemon-speedrunni
 - **How it sounds** on a real card and real speakers. Everything here was written down and compared. Since then Carbon Core has been listened to on a real desktop, and it worked and sounded great. That's one desktop.
 - **How close the sound is to the picture.** By the figures it's some 40 ms behind, and a wireless headset adds far more of its own.
 - **A slow or busy computer.** The sound breaks off for a moment when a frame comes more than some 20 ms late.
+
+### Part 6c, menus, savestates and controllers, 2026-12-27
+
+[The player's tests](tests/window/player.npk) passed 26 of 26 checks in both builds. One saves Carbon Core in the middle of drawing a line, restores into a second machine and runs both for another 30,000 CPU steps. The resulting states, including the screen and the pending audio samples, match byte for byte. Another catches a transfer to OAM in progress and checks the ROM and RAM banks, serial output, CPU halt and cartridge clock after loading.
+
+On Xvfb, [the window tests](scripts/window.sh) open games from the launcher, choose all three folders, change slots, switch games, restart the player and check what persisted. A damaged state leaves the running game alone. A good one restores both the picture and the battery RAM. With sound playing, a second of stereo samples after the save recurred exactly after the load.
+
+Two extra checks outside the script passed. A state written by the optimised player and saved again by the unoptimised player gave the same file and screenshot. A virtual gamepad created with Linux uinput appeared while the player was running. The test ROM recorded all 14 expected changes, including the release when it was unplugged with A held. A physical controller remains to be tried.

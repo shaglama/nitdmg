@@ -76,7 +76,7 @@ run/savefile.npk ::         else if (old_one.err != NotFound) { fail SaveUnreada
 run/savefile.npk ::     string:fresh = f.path + ".new"; ==>     string:fresh = f.path + "";
 run/savefile.npk ::     relay to_disk(@file); ==>     
 run/savefile.npk ::     relay close(release_fd(move(file))); ==>     
-run/savefile.npk ::     relay rename_over(fresh, f.path); ==>     
+run/savefile.npk ::     relay rename_over(fresh, path); ==>     discard(fresh);
 run/savefile.npk ::     f.failing = r.is_error; ==>     f.failing = false;
 run/savefile.npk :: wall_clock() ?| 0i64 ==> 0i64
 run/savefile.npk ::     if (m.cart.changed) { ==>     if (false) {
@@ -86,11 +86,11 @@ run/savefile.npk ::     if (f.kept && (f.waiting || m.cart.changed || m.cart.has
 run/play.npk ::     drop save_rest(@g.save, @g.machine); ==>     
 run/play.npk ::         if (over.err != StopAsked) { ==>         if (true) {
 run/play.npk ::         if (over.err != StopAsked) { ==>         if (false) {
-run/play.npk ::                         relay window_title(w, is (paused) : title + " (paused)" : title + ""); ==>                         
-run/play.npk ::             relay window_wait(w, is (paused) : -1i64 : until); ==>             relay window_wait(w, 0i64);
+run/play.npk ::     pass is (paused) : title + " (paused)" : title + ""; ==>     pass title + "";
+run/play.npk ::             relay window_wait(w, is (paused) : raw idle_until(@p.pad) : until); ==>             relay window_wait(w, 0i64);
 run/play.npk ::             early = paused || until -% mono_now() > 0i64; ==>             early = until -% mono_now() > 0i64;
 run/play.npk ::             early = paused || until -% mono_now() > 0i64; ==>             early = false;
-run/play.npk ::         drop machine_hold(m, raw keyboard_look(@g.keyboard)); ==>         drop machine_hold(m, raw keyboard_look(@g.keyboard) & 7Fhexu8);
+run/play.npk ::         drop machine_hold(m, raw keyboard_look(@p.keyboard)); ==>         drop machine_hold(m, raw keyboard_look(@p.keyboard) & 7Fhexu8);
 run/play.npk ::     g.told = g.save.failing; ==>     
 run/play.npk ::             if (unseen && relay window_show ==>             if (relay window_show
 run/play.npk :: fixed int64:LONGEST = 20000i64; ==> fixed int64:LONGEST = 17000i64;

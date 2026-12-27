@@ -25,7 +25,8 @@ if [ "${1:-}" = --one ]; then
             run --until breakpoint --shot "$shot"
             if [ "$code" = 0 ]; then
                 wrong=$(compare -metric AE "$shot" "tests/vendor/$expected" null: 2>&1) || code=1
-                [ "$wrong" = 0 ] || code=1
+                # ImageMagick 6 prints 0 and version 7 prints 0 (0).
+                [ "${wrong%% *}" = 0 ] || code=1
             fi
             [ "$code" != 1 ] || got="$wrong pixels are wrong"
             ;;

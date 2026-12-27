@@ -5,7 +5,7 @@
 #   scripts/window.sh [PLAYER [PARTS]]
 #
 # PLAYER is build/play unless named, and PARTS are all of them: picture, buttons, speed,
-# saves, refusals, steps, manager, sound and trouble. It needs Xvfb, xdotool, xauth and ImageMagick, and the
+# saves, states, menu, refusals, steps, manager, sound and trouble. It needs Xvfb, xdotool, xauth and ImageMagick, and the
 # assembler that scripts/fetch-roms.sh gets, for a small ROM of our own that writes down
 # every change of the buttons in its RAM. With strace it also cuts the player off at each
 # step of writing a save, with setxkbmap it tries a keyboard with two layouts, with openbox
@@ -48,7 +48,7 @@ if [ -z "$part" ]; then
     # Each has a display and a folder of its own, so they can run side by side. The two that listen
     # come after the others: a sound card won't wait, and a busy computer can keep a player from its
     # turn for the few hundredths of a second that are in hand.
-    parts=${2:-picture buttons speed saves refusals steps manager sound trouble}
+    parts=${2:-picture buttons speed saves states menu refusals steps manager sound trouble}
     failed=0
     for listening in no yes; do
         jobs=
@@ -66,6 +66,9 @@ work=$PWD/build/window/$part
 mkdir -p "$work"
 cp build/window/*.gb roms/carbon-core/carbon-core.gb "$work/"
 cd "$work"
+# Never read or overwrite the developer's settings.
+export XDG_CONFIG_HOME="$work/config"
+mkdir -p "$XDG_CONFIG_HOME"
 # Nobody listens. Whoever runs this has a sound card, maybe, and it isn't for these.
 PULSE_SERVER=unix:$work/nobody.socket
 export PULSE_SERVER
@@ -107,11 +110,13 @@ same() { [ "$1" = "$2" ] || { say "got:      $1"; say "expected: $2"; return 1; 
 # and `window`.
 begin() {
     rom=$1; shift
-    "$player" "$rom" "$@" > play.log 2>&1 &
+    pattern="^nitdmg - Main menu"
+    if [ -n "$rom" ]; then pattern="^$(basename "$rom") - nitdmg"; set -- "$rom" "$@"; fi
+    "$player" "$@" > play.log 2>&1 &
     game=$!
     window=
     for i in $(seq 100); do
-        window=$(timeout 5 xdotool search --name "^$(basename "$rom") - nitdmg" 2>/dev/null | tail -n 1) || true
+        window=$(timeout 5 xdotool search --name "$pattern" 2>/dev/null | tail -n 1) || true
         [ -z "$window" ] || break
         sleep 0.05
     done
@@ -136,7 +141,7 @@ shows() {
     import -silent -window "$window" now.png
     convert now.png -crop "$((160 * $1))x$((144 * $1))+$2+$3" +repage part.png
     convert "$4" -filter point -resize "$1"00% wanted.png
-    same "$(compare -metric AE part.png wanted.png null: 2>&1)" 0
+    compare -metric AE part.png wanted.png null:
 }
 
 # What a save holds.
@@ -163,7 +168,7 @@ part_picture() {
             # Sixteen bits can't hold these greys exactly, so the display's nearest will do.
             import -silent -window "$window" now.png
             convert "$acid/img/reference-dmg.png" -filter point -resize 300% wanted.png
-            check "the same in 16 bits a pixel" same "$(compare -metric AE -fuzz 4% now.png wanted.png null: 2>&1)" 0
+            check "the same in 16 bits a pixel" compare -metric AE -fuzz 4% now.png wanted.png null:
         fi
         press Escape
         finish
@@ -187,7 +192,7 @@ part_picture() {
     xdotool windowsize "$window" 503 401
     sleep 0.5
     check "in a window of another size it's the largest that fits, in the middle" shows 2 91 56 "$acid/img/reference-dmg.png"
-    convert now.png -fill black -draw 'rectangle 91,56 410,343' -format '%[fx:maxima]' info: > edge.txt
+    convert now.png -fill black -draw 'rectangle 91,56 410,343' -alpha off -format '%[fx:maxima]' info: > edge.txt
     check "with black around it" same "$(cat edge.txt)" 0
     xdotool windowsize "$window" 480 432
     sleep 0.5
@@ -354,6 +359,97 @@ part_saves() {
     finish
     check "it saves when the display goes away" same "$(printf '%d' 0x"$(starts pad.sav)") $status" "$((0x$was + 1)) 1"
     check "and says so" grep -q "the display has gone away" play.log
+}
+
+# The moving picture and the counter in battery RAM must rewind together.
+part_states() {
+    display 800x600x24
+    begin busy.gb --scale 2 --silent
+    press p; sleep 0.15
+    press F9; sleep 0.1
+    check "empty slot" grep -q "Slot 1 is empty" play.log
+    press F5; nap 0.15; press F12; nap 0.2
+    check "a state beside the ROM" test -s busy.1.state
+    cp busy.1.state good.state
+    cp busy.sav early.sav
+    press p; nap 0.4; press p; sleep 0.15
+    press F12; nap 0.2
+    check "time passed" test "$(byte busy.sav 8192 2)" != "$(byte early.sav 8192 2)"
+    printf 'X' | dd of=busy.1.state bs=1 seek=150 conv=notrunc 2>/dev/null
+    press F9; nap 0.2
+    check "a bad checksum is reported" grep -q "Damaged state" play.log
+    check "and the paused frame stays as it was" shows 2 0 0 busy-2.png
+    cp good.state busy.1.state
+    press F9; nap 0.25
+    check "load immediately redraws the saved frame and stays paused" shows 2 0 0 busy-1.png
+    press Escape; finish
+    check "load then quit writes the restored battery RAM" cmp -n 32768 early.sav busy.sav
+    begin busy.gb --silent
+    press p; sleep 0.1; press F9; nap 0.25; press F12; nap 0.25
+    check "a second process gets the very same frame" cmp busy-1.png busy-3.png
+    press Escape; finish
+    cp good.state pad.1.state
+    begin pad.gb --silent
+    press F9; nap 0.3
+    check "a state from a different ROM is refused" grep -q "Different ROM" play.log
+    press Escape; finish
+    check "the other game's battery is untouched by the state" same "$(starts pad.sav)" 01
+}
+
+# An entire session without a ROM on the command line. Select the three folders
+# from the menu, start a game, change slots and change cartridges without exiting.
+part_menu() {
+    display 800x600x24
+    mkdir -p library/games library/saves library/states
+    cp pad.gb library/games/alpha.GB
+    cp busy.gb library/games/beta.gb
+    echo short > library/games/broken.gb
+    cd library
+    rmdir "$XDG_CONFIG_HOME"   # first change creates it
+    config=$XDG_CONFIG_HOME/nitdmg.conf
+    keys() { xdotool key --delay 55 "$@"; sleep 0.1; }
+    begin "" --silent
+    keys Down Return
+    keys Return Down Down Down Return Return
+    check "ROM folder saved" grep -Fxq "roms=$PWD/games" "$config"
+    keys Down Return Down Down Down Down Return Return
+    check "battery folder saved" grep -Fxq "saves=$PWD/saves" "$config"
+    keys Down Return Up Return Return
+    # Folder choices are Use, Default, parent, games, saves, states.
+    check "state folder saved" grep -Fxq "states=$PWD/states" "$config"
+    keys Down Down Right Right
+    check "resize in settings" same "$(xdotool getwindowgeometry --shell "$window" | grep WIDTH)" WIDTH=320
+    keys Escape Up Return Down Return
+    nap 0.4
+    check "the selected game starts" same "$(xdotool getwindowname "$window")" "alpha.GB - nitdmg"
+    keys F10 Down Down Right Down Return
+    nap 0.2
+    check "the menu saves to the selected slot" test -s states/alpha-*.2.state
+    check "the game uses the chosen battery folder" test -s saves/alpha-*.sav
+    mkdir duplicate
+    cp games/alpha.GB duplicate/
+    code=0
+    "$player" duplicate/alpha.GB --seconds 1 > duplicate.log 2>&1 || code=$?
+    check "copies of the same game cannot race on a common save" same "$code" 2
+    check "the lock is reported" grep -q "another nitdmg" duplicate.log
+    check "menu buttons never reach the game" same "$(changes saves/alpha-*.sav)" ""
+    keys Down Return
+    nap 0.2
+    check "load from the menu" grep -q "Loaded slot 2" play.log
+    keys F10 Down Return Up Return
+    check "a broken ROM leaves the previous game in the menu" same "$(xdotool getwindowname "$window")" "alpha.GB - nitdmg (menu)"
+    keys Up Return
+    nap 0.4
+    check "switch in the same window" same "$(xdotool getwindowname "$window")" "beta.gb - nitdmg"
+    keys Escape; finish
+    check "switch and quit" same "$status" 0
+    check "second game saved" test -s saves/beta-*.sav
+    check "no stray sidecars" test ! -f games/alpha.sav
+    begin games/alpha.GB --silent
+    check "the new scale persists" same "$(xdotool getwindowgeometry --shell "$window" | grep WIDTH)" WIDTH=320
+    keys F9; nap 0.2
+    check "the slot and folder persist" grep -q "Loaded slot 2" play.log
+    keys Escape; finish
 }
 
 part_refusals() {
@@ -597,6 +693,24 @@ EOF
 $(stretches sleeps)
 EOF
     check "--silent asks no server for anything" same "$(cat silent.said)" ""
+
+    # A change of timeline with the card running. A stretch after the save
+    # should be heard again, sample for sample, after the load.
+    listen rewind
+    PULSE_SERVER=unix:$work/rewind.socket
+    cp carbon-core.gb rewind.gb
+    begin rewind.gb --seconds 6
+    sleep 1; press F5; sleep 2; press F9
+    finish
+    sleep 0.2
+    check "a rewind keeps the clock and stream alive" same "$status" 0
+    check "the game plays the same sound again" python3 -c '
+from pathlib import Path
+heard = Path("rewind.raw").read_bytes()
+second = 48000 * 4
+part = heard[2*second:3*second]
+assert len(set(part)) > 8 and heard.find(part, 3*second) >= 0
+'
 }
 
 part_$part

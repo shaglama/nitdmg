@@ -198,7 +198,7 @@ run/keyboard.npk ::     if (k.button[n] != 0u8 || k.command[n] != Command.Nothin
 run/keyboard.npk :: k.button[n] != 0u8 || k.command[n] != Command.Nothing ==> k.button[n] != 0u8
 run/keyboard.npk ::     if (k.down[n]) { pass Command.Nothing; } ==>     
 run/keyboard.npk ::     k.tapped = k.tapped | b; ==>     
-run/keyboard.npk ::     k.tapped = 0u8; ==>     
+run/keyboard.npk ::     k.tapped = 0u8;                         // delivered this frame ==>     discard(k.tapped);
 run/keyboard.npk :: { k.across = b; } ==> { }
 run/keyboard.npk :: { k.along = b; } ==> { }
 run/keyboard.npk ::     k.down = []; ==>     
