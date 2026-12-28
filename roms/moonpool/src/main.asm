@@ -358,11 +358,11 @@ MoveFish:
     xor $b8
 .store_rng
     ld [wRng], a
-    and 7
-    cp 5
-    jr c, .new_spot
-    sub 5
-.new_spot
+    ld e, a
+    ld d, 0
+    ld hl, PoolChoices
+    add hl, de
+    ld a, [hl]
     ld [wFishSpot], a
     ld a, T_FISH
     jp PutFishTile

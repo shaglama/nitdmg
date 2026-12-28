@@ -1,10 +1,11 @@
 """Check the Moonpool cartridge and exercise its basic game loop in nitdmg."""
 import subprocess
+from collections import Counter
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 ROMDIR = HERE.parent
-from art import FONT, ICON_ROWS, icon  # noqa: E402
+from art import FONT, ICON_ROWS, icon, pool_choices  # noqa: E402
 
 LCD = 160 * 144
 FRAME_SIZE = LCD + 2048
@@ -103,6 +104,7 @@ def assert_pool_row(frame, row, fish_spot, fish_icon):
 
 def main():
     header()
+    assert Counter(pool_choices()[1:]) == Counter({spot: 51 for spot in range(5)})
     title = run_frames("", 90)
     assert title[LCD + SYM["wMode"]] == 0
     assert any(title[:LCD]), "title screen should not be blank"
@@ -156,16 +158,16 @@ def main():
         "A pressed on the final tick should not skip the results screen"
     assert last_tick[SYM["wSeconds"]] == 0
 
-    arrival = run_frames("70:start,78:,160:left+a,161:", 161)
+    arrival = run_frames("70:start,78:,158:right,159:,160:right+a,161:", 161)
     state = arrival[LCD:]
     assert state[SYM["wFishTick"]] == 90
-    assert state[SYM["wFishSpot"]] == 1
-    assert state[SYM["wPlayerSpot"]] == 1
+    assert state[SYM["wFishSpot"]] == 4
+    assert state[SYM["wPlayerSpot"]] == 4
     assert state[SYM["wScore"]] == 1
     assert state[SYM["wBite"]] == 0
     assert_text_row(arrival, 14, [(1, "BITE:"), (7, ".")])
-    assert_icon_row(arrival, 12, 6, 3)
-    assert_pool_row(arrival, 10, 1, 4)
+    assert_icon_row(arrival, 12, 18, 3)
+    assert_pool_row(arrival, 10, 4, 4)
     print("Title, pool movement, catch, countdown, and results OK.")
 
 

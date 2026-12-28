@@ -73,6 +73,10 @@ def icon(rows):
             for row in rows.split("/")]
 
 
+def pool_choices():
+    return [0 if state == 0 else (state - 1) % 5 for state in range(256)]
+
+
 def main():
     tiles = [[[0] * 8 for _ in range(8)] for _ in range(128)]
     for index, rows in ICON_ROWS.items():
@@ -95,6 +99,11 @@ def main():
         flat = [value for tile in tiles for value in tile_bytes(tile)]
         for start in range(0, len(flat), 16):
             output.write("    db " + ",".join(map(str, flat[start:start + 16])) + "\n")
+        output.write("PoolChoices:\n")
+        choices = pool_choices()
+        for start in range(0, len(choices), 16):
+            output.write("    db " + ",".join(
+                map(str, choices[start:start + 16])) + "\n")
 
 
 if __name__ == "__main__":

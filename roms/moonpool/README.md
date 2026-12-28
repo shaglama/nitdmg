@@ -17,7 +17,7 @@ build/play roms/moonpool/moonpool.gb
 ```
 
 Press **A** or **Start** at the title to begin. The fish moves among five
-lettered pools; move your marker with **Left** and **Right**. When the marker
+lettered pools; move your marker with **Left** and **Right**. When the prompt
 changes from `BITE: .` to `BITE: !`, press **A** while your marker is under the
 fish. A bite lasts less than half a second. An early reel is harmless, so you
 can settle into position before the next fish arrives. Catch as many as you can
@@ -53,6 +53,8 @@ the rendered bite prompt and cursor, plus the countdown through the results
 screen. The final-tick button case also verifies that A cannot skip the
 results screen, and a simultaneous direction-and-reel input catches the fish
 on its arrival frame without leaving a false bite indicator.
+The fish selector gives each pool an equal share of the LFSR's 255 nonzero
+states, using a bounded lookup rather than a variable-time loop.
 
 To compare the full round against SameBoy 1.0.5, build `make lib` in a
 SameBoy checkout first, then run:
