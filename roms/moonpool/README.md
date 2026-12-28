@@ -17,11 +17,11 @@ build/play roms/moonpool/moonpool.gb
 ```
 
 Press **A** or **Start** at the title to begin. The fish moves among five
-lettered pools; move your marker with **Left** and **Right**. When **BITE!**
-appears, press **A** while your marker is under the fish. A bite lasts less
-than half a second. An early reel is harmless, so you can settle into position
-before the next fish arrives. Catch as many as you can in 60 seconds; your best
-score for this session is shown when the tide is out.
+lettered pools; move your marker with **Left** and **Right**. When the marker
+changes from `BITE: .` to `BITE: !`, press **A** while your marker is under the
+fish. A bite lasts less than half a second. An early reel is harmless, so you
+can settle into position before the next fish arrives. Catch as many as you can
+in 60 seconds; your best score for this session is shown when the tide is out.
 
 | Game Boy | nitdmg key | Action |
 |---|---|---|
@@ -51,7 +51,8 @@ RGBDS assembly file.
 game in nitdmg and checks the title, pool movement, a successful catch, and
 the rendered bite prompt and cursor, plus the countdown through the results
 screen. The final-tick button case also verifies that A cannot skip the
-results screen.
+results screen, and a simultaneous direction-and-reel input catches the fish
+on its arrival frame without leaving a false bite indicator.
 
 To compare the full round against SameBoy 1.0.5, build `make lib` in a
 SameBoy checkout first, then run:

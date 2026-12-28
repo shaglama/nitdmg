@@ -155,6 +155,17 @@ def main():
     assert last_tick[SYM["wMode"]] == 2, \
         "A pressed on the final tick should not skip the results screen"
     assert last_tick[SYM["wSeconds"]] == 0
+
+    arrival = run_frames("70:start,78:,160:left+a,161:", 161)
+    state = arrival[LCD:]
+    assert state[SYM["wFishTick"]] == 90
+    assert state[SYM["wFishSpot"]] == 1
+    assert state[SYM["wPlayerSpot"]] == 1
+    assert state[SYM["wScore"]] == 1
+    assert state[SYM["wBite"]] == 0
+    assert_text_row(arrival, 14, [(1, "BITE:"), (7, ".")])
+    assert_icon_row(arrival, 12, 6, 3)
+    assert_pool_row(arrival, 10, 1, 4)
     print("Title, pool movement, catch, countdown, and results OK.")
 
 

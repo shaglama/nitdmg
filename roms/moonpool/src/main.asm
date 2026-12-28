@@ -24,7 +24,7 @@ wHeld:       ds 1
 wKeys:       ds 1
 wSeconds::   ds 1
 wClockTick:  ds 1
-wFishTick:   ds 1
+wFishTick::  ds 1
 wBiteTick::  ds 1
 wBite::      ds 1
 wFishSpot::  ds 1
@@ -358,12 +358,10 @@ MoveFish:
     xor $b8
 .store_rng
     ld [wRng], a
-    ld b, 5
-.modulo
-    cp b
+    and 7
+    cp 5
     jr c, .new_spot
-    sub b
-    jr .modulo
+    sub 5
 .new_spot
     ld [wFishSpot], a
     ld a, T_FISH
