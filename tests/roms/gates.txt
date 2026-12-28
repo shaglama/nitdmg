@@ -41,6 +41,12 @@ ours echo-hollow/echo-hollow.gb 1 screen:3f98465b270cc1bf9edc614012fecdcb11024c7
 ours echo-hollow/echo-hollow.gb 60 screen:da40e938bbdcfefc9ed7f9642bbd2672f12528486ae19151ac7db2c2f060dd73 @echo-hollow-lost
 ours echo-hollow/echo-hollow.gb 62 screen:46533f4a1bc5af2ee824f27755f527a4041b26c671dda298ebc667de7ca39ebf @echo-hollow-survey
 
+# Evensong from its title, a song left alone until the moon is down, and all
+# eight songs played by script to the last page.
+ours evensong/evensong.gb 1 screen:d44f0167cb3c0caff25abaedc7f23083c205b66427b097f621e8e625b8855053
+ours evensong/evensong.gb 99 screen:090f7b12598ac4325fcbbd1aa58d1493841ba8f241e2d7816ab87e3346a28ac7 @evensong-moonset
+ours evensong/evensong.gb 121 screen:8a8548e26e6d42c89e70df9f19b3cda9ee9b687972ceb50ac42139e5d5baaf6a @evensong-evening
+
 # Carbon Core is played by script: through all four of its
 # sectors and the boss to the end, to a game over and a new try, and through its
 # hardware test with buttons at random.

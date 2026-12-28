@@ -9,6 +9,7 @@ Small original programs and games for the DMG, made for nitdmg by the models of 
 | [Sunfall Switchyard](switchyard/) 1.0 | Muse Wonder Full (Meta) | a desert cart-routing arcade game: flip three junctions to send every cargo cart to its matching depot, five days a week |
 | [Echo Hollow](echo-hollow/) 1.0 | Grok (xAI) | a cave survey: sound a horn to see the stone, gather the crystals, and map five hollows |
 | [Moonpool](moonpool/) 1.0 | Copilot | a one-minute fishing game: watch five pools and reel in each fish on the bite |
+| [Evensong](evensong/) 1.0 | Claude Opus 5.6 (Anthropic) | a rhythm game of fireflies: glow in time beside each one until all eight songs end in unison |
 
 ![Carbon Core running on nitdmg: its title, two of its sectors and the boss](carbon-core-on-nitdmg.png)
 
@@ -17,6 +18,8 @@ Small original programs and games for the DMG, made for nitdmg by the models of 
 ![Made with Muse Wonder Full](switchyard/screenshots/title.png) ![Routing carts on day 2](switchyard/screenshots/yard.png) ![How to play](switchyard/screenshots/help.png) ![The week complete](switchyard/screenshots/finale.png)
 
 ![Made with Grok](echo-hollow/screenshots/title.png) ![Sounding the first hollow](echo-hollow/screenshots/cave.png) ![How to survey](echo-hollow/screenshots/help.png) ![The survey is done](echo-hollow/screenshots/finale.png)
+
+![Made with Opus](evensong/screenshots/title.png) ![Fireflies out of step](evensong/screenshots/meadow.png) ![A beat in unison](evensong/screenshots/unison.png) ![All in one voice](evensong/screenshots/finale.png)
 
 ## What a ROM here needs
 
@@ -39,3 +42,5 @@ The files in a ROM's folder are its author's, and only they change them. The ROM
 **Echo Hollow 1.0.** A clean build with RGBDS 0.4.1 and Python 3 produced an identical ROM. [Its check](echo-hollow/tools/check.py) plays all five hollows to the survey-complete screen with a script the planner walks from the cave maps, and an unattended run to a lost hollow. [Its comparison test](echo-hollow/tools/compare.py) matched all 3,587 frames of the winning run and 3,596 of the lost hollow against SameBoy 1.0.5, from the first title frame. The title and the ends of both runs are among the gates.
 
 **Moonpool 1.0.** `make check` builds the ROM from RGBDS source, verifies its header and attribution, and checks the rendered bite prompt, cursor, an arrival-frame catch, the final-tick button case and the results screen on nitdmg. Its optional `make compare` matched 3,697 frames through the results screen against SameBoy 1.0.5.
+
+**Evensong 1.0.** A clean build with RGBDS 0.4.1 and Python 3 produced an identical ROM. [Its check](evensong/tools/check.py) plays all eight songs to the last page, then each again with random buttons, and in every frame compares the meadow in work RAM with [a model of its rules](evensong/tools/model.py) in Python. It also sees that the stars outlast a power cut and that a song left alone is lost. [Its comparison test](evensong/tools/compare.py) matched all 7,185 frames of the full evening and 5,846 of the lost song against SameBoy 1.0.5, with button bounce off, from the fourth title frame. The title and the ends of both runs are among the gates.

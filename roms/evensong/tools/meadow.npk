@@ -1,0 +1,75 @@
+// Test driver for check.py and compare.py: plays Evensong with whoever is at the
+// other end of the pipe. After each VBlank it writes the state of the game, the
+// first 1024 bytes of work RAM, and reads one byte, the buttons held from there
+// on, a bit each as in src/joypad.npk. All eight at once, which no hand can do,
+// turn the power off and on: only what the battery keeps is left. It ends when
+// there's nothing to read.
+//
+//   meadow SAVE [screens]
+//
+// SAVE is a file for the start of the cartridge's RAM. With `screens` the raw LCD,
+// a byte a pixel, goes before each state.
+mod:meadow;
+
+use "../../../.nitpick/lib/nio.npk".*;
+use "../../../src/cpu.npk".*;
+use "../../../src/machine.npk".*;
+use "../../../src/cartridge.npk".*;
+use "../../../run/game.npk".*;
+
+error:Broken;
+
+func:show_state = NIL(NioW->:out, Machine->:m) {
+    fixed uint8[]:state = m.wram[0i64...1024i64];
+    relay nio_put(out, string_from_bytes(state.ptr, state.len));
+    relay nio_flush(out);
+    pass NIL;
+};
+
+func:main = int32(cstring[]:argv) {
+    if (argv.len != 2i64 && argv.len != 3i64) { exit 2i32; }
+    bool:screens = argv.len == 3i64;
+    Cartridge:cart = load("evensong.gb") ?! Broken;
+    string:save = read_file(argv[1i64]) ?! Broken;
+    if (save.len > cart.ram.len) { exit 2i32; }
+    for (int64:i in 0i64...save.len) { cart.ram[i] = save.ptr[i]; }
+    Cpu:c = raw cpu_after_boot(cart.rom[014Dhexi64]);
+    Machine:m = raw machine_after_boot(move(cart));
+    NioW:out = raw nio_stdout();
+    fd:from = 0i32 =>! fd;
+    uint8[1]:held = [0u8];
+    while (true) unbounded {
+        int64:frame = m.ppu.frames;
+        drop cpu_step(@c, @m);
+        if (m.ppu.frames != frame) {
+            if (screens) {
+                nio_put(@out, string_from_bytes(m.ppu.video.screen.ptr, m.ppu.video.screen.len)) ?! Broken;
+            }
+            show_state(@out, @m) ?! Broken;
+            uint8[]:one = held[0i64...1i64];
+            Result<int64>:got = read(from, one.ptr, one.len);
+            if (got.is_error) { break; }
+            if (got.value != 1i64) { break; }
+            if (held[0i64] == 255u8) {
+                Cartridge:kept = load("evensong.gb") ?! Broken;
+                for (int64:i in 0i64...kept.ram.len) { kept.ram[i] = m.cart.ram[i]; }
+                c = raw cpu_after_boot(kept.rom[014Dhexi64]);
+                m = raw machine_after_boot(move(kept));
+            } else {
+                drop machine_hold(@m, held[0i64]);
+            }
+        }
+    }
+    nio_end(@out) ?! Broken;
+    exit 0i32;
+};
+
+func:failsafe = int32(Error:e) {
+    pick (e) {
+        (Broken, cartridge.CartridgeTooShort, cartridge.CartridgeTooLong, cartridge.CartridgeUnknown) { exit 1i32; },
+        (Unreachable, HeapOom, HeapBadRequest, WildLeak, StackExhausted, MachineFault,
+         IntOverflow, OutOfBounds, ShiftRange, DivByZero, DivOverflow, RequiresViolated,
+         EnsuresViolated, DecreasesViolated, LimitViolated, InvariantViolated) { exit 2i32; },
+        (*) { exit 3i32; }
+    }
+};

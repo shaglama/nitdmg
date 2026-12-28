@@ -17,6 +17,7 @@
 !/roms/switchyard/switchyard.gb
 !/roms/echo-hollow/echo-hollow.gb
 !/roms/moonpool/moonpool.gb
+!/roms/evensong/evensong.gb
 /roms/*/tools/__pycache__/
 /roms/*/build/
 /roms/*/*.map

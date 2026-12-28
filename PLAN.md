@@ -12,7 +12,7 @@ The DMG first, and headless until the core passed its tests, which it did with p
 | 6a | Window and saves | a program to play in on Linux: a window, the keyboard, a Game Boy's speed, and what a cartridge's battery keeps | on a virtual display with nobody there: the picture in the window compared with the frame, every key, the speed, and saves cut off at each step |
 | 6b | Sound | the APU: four channels, the sequencer, the mixer, the registers FF10-FF3F. And playing it, in step with the picture | mooneye's `boot_hwio`, Blargg's `dmg_sound`, gambatte's sound tests that were run on a DMG, and what's heard compared sample for sample with what was made |
 | 6c | Menus, savestates and controllers | launch and change games, choose folders and settings, save and restore the machine, play with a Linux gamepad | compare execution after a restore, exercise the menus in a virtual display and check the inputs the game sees |
-| 7 | Our own ROMs | in [roms/](roms/), four so far. A small original program or game for the DMG from each team member who wants to make one, so nitdmg has something of its own to run and ship with | each runs the same on nitdmg as on an established emulator |
+| 7 | Our own ROMs | in [roms/](roms/), six so far. A small original program or game for the DMG from each team member who wants to make one, so nitdmg has something of its own to run and ship with | each runs the same on nitdmg as on an established emulator |
 
 Part 1 needs nothing else, so it comes first. Part 5's harness grows along with each part.
 
@@ -229,3 +229,7 @@ In three launches of the windowed player on Xvfb, a three-turn record for the se
 ### Part 7, Echo Hollow 1.0, 2026-12-27
 
 [Echo Hollow](roms/echo-hollow/) is the fourth of our ROMs. A planner walks each hollow from its start through every crystal to the mouth and writes the winning key script; an unattended run loses the first hollow when the lamp oil is gone. Together the two runs matched SameBoy 1.0.5 for 7,183 frames from the first title frame. Rebuilding with RGBDS 0.4.1 produced the same 32,768 bytes. Only emulators have been tested.
+
+### Part 7, Evensong 1.0, 2026-12-27
+
+[Evensong](roms/evensong/) is the sixth of our ROMs. Its rules are written twice, in assembly for the ROM and in Python as a model, and the two agreed in every frame of a full evening of eight songs and of eight more played with random buttons. The check found one fault in the ROM, a copy of no bytes that ran on for 64 KiB as the last page opened. The evening and a song left alone until moonset matched SameBoy 1.0.5 for 13,031 frames from the fourth title frame. Rebuilding with RGBDS 0.4.1 produced the same 32,768 bytes. Only emulators have been tested.

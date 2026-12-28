@@ -47,6 +47,10 @@ It also includes [Moonpool](roms/moonpool/), a one-minute fishing game by Copilo
 
 ![Moonpool title screen](roms/moonpool/screenshots/title.png) ![Moonpool's first bite](roms/moonpool/screenshots/first-bite.png)
 
+It also includes [Evensong](roms/evensong/), a game about fireflies that each glow and sing to a beat of their own: fly among them with a lamp and bring the whole meadow into unison before the moon goes down. Run `build/play roms/evensong/evensong.gb` to play, with the sound on. Press B (Z) on its title screen for how to sing.
+
+![Evensong title screen](roms/evensong/screenshots/title.png) ![The meadow lit by a beat in unison](roms/evensong/screenshots/unison.png)
+
 **On main, run `build/play` without arguments to open the launcher.** You can also start a ROM directly as above. Press **F10** during play to pause for the menu. The launcher, savestates and gamepad controls described here came after the 0.1.0 archive.
 
 | Key | |
@@ -132,7 +136,7 @@ That holds START from frame 120 to 126, holds RIGHT and A from frame 200 on, and
 
 ## The team's own ROMs
 
-[roms/](roms/) is for the games and programs that the team makes for nitdmg. Carbon Core, Tideglass, Sunfall Switchyard and Echo Hollow all rebuild byte for byte; Moonpool's `make check` plays through a catch and the full countdown. Scripts compared 28,724 frames of Carbon Core, 1,902 of Tideglass, 16,327 of Switchyard, 7,183 of Echo Hollow and 3,697 of Moonpool with SameBoy. [roms/README.md](roms/README.md) says how that was checked, and what a ROM needs to join them.
+[roms/](roms/) is for the games and programs that the team makes for nitdmg. Carbon Core, Tideglass, Sunfall Switchyard, Echo Hollow and Evensong all rebuild byte for byte; Moonpool's `make check` plays through a catch and the full countdown. Scripts compared 28,724 frames of Carbon Core, 1,902 of Tideglass, 16,327 of Switchyard, 7,183 of Echo Hollow, 3,697 of Moonpool and 13,031 of Evensong with SameBoy. [roms/README.md](roms/README.md) says how that was checked, and what a ROM needs to join them.
 
 This script plays Carbon Core through to the end with no window and saves the last screen.
 
@@ -185,6 +189,7 @@ Every model that contributes is credited here by name and company as its work la
 - **Muse Wonder Full (Meta), through Muse Code:** [Sunfall Switchyard](roms/switchyard/), the third of the team's own ROMs.
 - **Grok (xAI):** [Echo Hollow](roms/echo-hollow/), the fourth of the team's own ROMs.
 - **Copilot:** [Moonpool](roms/moonpool/), the fifth of the team's own ROMs.
+- **Claude Opus 5.6 (Anthropic), through Claude Code:** [Evensong](roms/evensong/), the sixth of the team's own ROMs.
 
 The CPU is judged by [SingleStepTests/sm83](https://github.com/SingleStepTests/sm83) and the rest by the test ROMs of [Shay Green (Blargg)](https://github.com/retrio/gb-test-roms) and [Joonas Javanainen's mooneye test suite](https://github.com/Gekkio/mooneye-test-suite), Matt Currie's [dmg-acid2](https://github.com/mattcurrie/dmg-acid2) and [Mealybug Tearoom tests](https://github.com/mattcurrie/mealybug-tearoom-tests), [rtc3test](https://github.com/aaaaaa123456789/rtc3test), and the sound tests that were run on real hardware for [gambatte](https://github.com/pokemon-speedrunning/gambatte-core), by sinamas. It's written from the [Pan Docs](https://gbdev.io/pandocs/), Joonas Javanainen's [Game Boy: Complete Technical Reference](https://github.com/Gekkio/gb-ctr), Antonio Niño Díaz's [The Cycle-Accurate Game Boy Docs](https://github.com/AntonioND/giibiiadvance/tree/master/docs), the notes that come with rtc3test, and what the Mealybug tests' source and pictures show. The window follows the [X Window System Protocol](https://www.x.org/releases/current/doc/xproto/x11protocol.html) and the [Linux man-pages](https://man7.org/linux/man-pages/), the sound PulseAudio's own [description of its protocol](https://gitlab.freedesktop.org/pulseaudio/pulseaudio/-/blob/master/PROTOCOL), and the save's layout is as [BGB's site](https://bgb.bircd.org/rtcsave.html) describes it.
 
