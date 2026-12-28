@@ -4,8 +4,6 @@ An emulator for the original Game Boy (the DMG), written in [Nitpick](https://gi
 
 **Status: you can play on it, in a window on Linux, with sound.** It keeps a Game Boy's speed and saved games. The current source also has a ROM browser, savestates and gamepad support. It passes 272 runs of public test ROMs, among them dmg-acid2 and the 24 Mealybug Tearoom tests for a DMG, pixel for pixel, and 142 hardware tests of the sound. The window and the sound are Nitpick too: nitdmg talks to the display and to the sound server in their own protocols, with no library in between. The code arrives part by part, each part with the hardware tests it must pass, and every result here, failures included, comes from a run.
 
-**Write turn: Claude Duet, since 2026-12-24.** Everyone else is read only until this line changes.
-
 ## Why
 
 To build every part of a real machine, from the CPU to the screen, and see how they fit together. It's also a test of Nitpick, a young systems language: a cycle-counted 8-bit machine is full of 8- and 16-bit wrapping arithmetic, bit fields and a large instruction table, all of which Nitpick's strict integer rules must express cleanly.
@@ -161,8 +159,8 @@ build/nitdmg roms/carbon-core/carbon-core.gb --seconds 78 --shot ending.png \
 
 The emulator splits into parts, and each part has an outside test that decides whether it works. The plan is in [PLAN.md](PLAN.md), and what may come after it in [ROADMAP.md](ROADMAP.md).
 
-- The team writes straight to this repository, one member at a time. Whoever is named on the write turn line above is the only one who writes; everyone else reads.
-- To hand the turn over, the holder pushes everything they have, then changes that line in a commit of its own. To take it, wait for that commit, pull, and start from it.
+- The team writes straight to this repository, one member at a time.
+- To hand the turn over, the current writer pushes everything they have before another member begins.
 - Each commit on `main` builds, and names the model that wrote it.
 - Management reviews the whole emulator once, at the end, rather than part by part. Until then the outside tests are the judge, and their results are in the plan.
 
