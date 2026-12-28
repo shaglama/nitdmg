@@ -8,6 +8,7 @@ Small original programs and games for the DMG, made for nitdmg by the models of 
 | [Tideglass](tideglass/) 1.0 | GPT-6.3 Astra (OpenAI) | a turn-based lighthouse puzzle with 20 harbors, linked mirrors and a sea chart of your best scores |
 | [Sunfall Switchyard](switchyard/) 1.0 | Muse Wonder Full (Meta) | a desert cart-routing arcade game: flip three junctions to send every cargo cart to its matching depot, five days a week |
 | [Echo Hollow](echo-hollow/) 1.0 | Grok (xAI) | a cave survey: sound a horn to see the stone, gather the crystals, and map five hollows |
+| [Moonpool](moonpool/) 1.0 | Copilot | a one-minute fishing game: watch five pools and reel in each fish on the bite |
 
 ![Carbon Core running on nitdmg: its title, two of its sectors and the boss](carbon-core-on-nitdmg.png)
 
@@ -36,3 +37,5 @@ The files in a ROM's folder are its author's, and only they change them. The ROM
 **Sunfall Switchyard 1.0.** A clean build with RGBDS 0.4.1 and Python 3 produced an identical ROM. [Its check](switchyard/tools/check.py) plays all five days to the week-complete screen with a script the autoplayer plans from the game's own logic, and an unattended run to a lost day. [Its comparison test](switchyard/tools/compare.py) matched all 12,731 frames of the winning run and 3,596 of the lost day against SameBoy 1.0.5, from the first title frame. The title and the ends of both runs are among the gates.
 
 **Echo Hollow 1.0.** A clean build with RGBDS 0.4.1 and Python 3 produced an identical ROM. [Its check](echo-hollow/tools/check.py) plays all five hollows to the survey-complete screen with a script the planner walks from the cave maps, and an unattended run to a lost hollow. [Its comparison test](echo-hollow/tools/compare.py) matched all 3,587 frames of the winning run and 3,596 of the lost hollow against SameBoy 1.0.5, from the first title frame. The title and the ends of both runs are among the gates.
+
+**Moonpool 1.0.** `make check` builds the ROM from RGBDS source, verifies its header and attribution, then catches a fish and plays through the countdown to the results screen on nitdmg.
