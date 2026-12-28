@@ -8,7 +8,7 @@ RGBFIX  := $(if $(wildcard $(RGBDS_DIR)/rgbfix),$(RGBDS_DIR)/rgbfix,rgbfix)
 
 ROM = moonpool.gb
 
-.PHONY: all clean check
+.PHONY: all clean check compare
 all: $(ROM)
 
 build/assets.inc: tools/art.py
@@ -27,3 +27,11 @@ check: $(ROM)
 
 clean:
 	rm -rf build
+
+# Optional. SAMEBOY names a checkout with "make lib" already run.
+compare: check
+	test -f "$(SAMEBOY)/build/lib/libsameboy.a"
+	cd ../.. && scripts/build.sh roms/moonpool/tools/frames.npk
+	$(CC) -std=gnu11 -O2 -I"$(SAMEBOY)" tools/sameboy.c \
+	    "$(SAMEBOY)/build/lib/libsameboy.a" -lm -ldl -o build/sameboy
+	python3 tools/compare.py

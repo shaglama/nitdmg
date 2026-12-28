@@ -49,6 +49,12 @@ FONT = {
     ".": "00000/00000/00000/00000/00000/00100/00100",
     "~": "00000/00000/01001/10110/00000/00000/00000",
 }
+ICON_ROWS = {
+    1: "......../.##...../##.##.../########/########/##.##.../.##...../........",
+    2: "......../.#...#../.#.#.#../########/########/.#.#.#../..#...#./........",
+    3: "...##.../...##.../..####../...##.../..####../..#..#../.#....#./........",
+    4: "......../...#..../..#.#.../.#...#../#..#..#./.#...#../..#.#.../...#....",
+}
 
 
 def tile_bytes(pixels):
@@ -69,9 +75,8 @@ def icon(rows):
 
 def main():
     tiles = [[[0] * 8 for _ in range(8)] for _ in range(128)]
-    tiles[1] = icon("......../.##...../##.##.../########/########/##.##.../.##...../........")
-    tiles[2] = icon("......../.#...#../.#.#.#../########/########/.#.#.#../..#...#./........")
-    tiles[3] = icon("...##.../...##.../..####../...##.../..####../..#..#../.#....#./........")
+    for index, rows in ICON_ROWS.items():
+        tiles[index] = icon(rows)
     for char, rows in FONT.items():
         tile = [[0] * 8 for _ in range(8)]
         for y, row in enumerate(rows.split("/")):
@@ -83,7 +88,7 @@ def main():
     BUILD.mkdir(exist_ok=True)
     (BUILD / "defs.inc").write_text(
         "; made by tools/art.py - do not edit\n"
-        "T_FISH EQU 1\nT_WAVE EQU 2\nT_ARROW EQU 3\n"
+        "T_FISH EQU 1\nT_WAVE EQU 2\nT_ARROW EQU 3\nT_CATCH EQU 4\n"
         "TILES_LEN EQU 2048\n")
     with (BUILD / "assets.inc").open("w") as output:
         output.write('; made by tools/art.py - do not edit\nSECTION "Assets", ROM0\nTiles:\n')

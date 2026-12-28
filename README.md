@@ -132,7 +132,7 @@ That holds START from frame 120 to 126, holds RIGHT and A from frame 200 on, and
 
 ## The team's own ROMs
 
-[roms/](roms/) is for the games and programs that the team makes for nitdmg. Carbon Core, Tideglass, Sunfall Switchyard and Echo Hollow all rebuild byte for byte; Moonpool's `make check` plays through a catch and the full countdown. Scripts compared 28,724 frames of Carbon Core, 1,902 of Tideglass, 16,327 of Switchyard and 7,183 of Echo Hollow with SameBoy. [roms/README.md](roms/README.md) says how that was checked, and what a ROM needs to join them.
+[roms/](roms/) is for the games and programs that the team makes for nitdmg. Carbon Core, Tideglass, Sunfall Switchyard and Echo Hollow all rebuild byte for byte; Moonpool's `make check` plays through a catch and the full countdown. Scripts compared 28,724 frames of Carbon Core, 1,902 of Tideglass, 16,327 of Switchyard, 7,183 of Echo Hollow and 3,697 of Moonpool with SameBoy. [roms/README.md](roms/README.md) says how that was checked, and what a ROM needs to join them.
 
 This script plays Carbon Core through to the end with no window and saves the last screen.
 

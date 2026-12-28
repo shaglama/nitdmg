@@ -38,4 +38,4 @@ The files in a ROM's folder are its author's, and only they change them. The ROM
 
 **Echo Hollow 1.0.** A clean build with RGBDS 0.4.1 and Python 3 produced an identical ROM. [Its check](echo-hollow/tools/check.py) plays all five hollows to the survey-complete screen with a script the planner walks from the cave maps, and an unattended run to a lost hollow. [Its comparison test](echo-hollow/tools/compare.py) matched all 3,587 frames of the winning run and 3,596 of the lost hollow against SameBoy 1.0.5, from the first title frame. The title and the ends of both runs are among the gates.
 
-**Moonpool 1.0.** `make check` builds the ROM from RGBDS source, verifies its header and attribution, then catches a fish and plays through the countdown to the results screen on nitdmg.
+**Moonpool 1.0.** `make check` builds the ROM from RGBDS source, verifies its header and attribution, and checks the rendered bite prompt, cursor, a successful catch, the final-tick button case and the results screen on nitdmg. Its optional `make compare` matched 3,697 frames through the results screen against SameBoy 1.0.5.

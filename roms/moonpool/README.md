@@ -49,7 +49,19 @@ RGBDS assembly file.
 
 `make check` verifies the cartridge header and attribution, then starts the
 game in nitdmg and checks the title, pool movement, a successful catch, and
-the countdown through the results screen.
+the rendered bite prompt and cursor, plus the countdown through the results
+screen. The final-tick button case also verifies that A cannot skip the
+results screen.
+
+To compare the full round against SameBoy 1.0.5, build `make lib` in a
+SameBoy checkout first, then run:
+
+```sh
+make compare SAMEBOY=/path/to/SameBoy
+```
+
+The comparison matched 3,697 frames from the first title frame through the
+results screen.
 
 ## License
 

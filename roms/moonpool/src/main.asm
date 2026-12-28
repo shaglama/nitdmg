@@ -3,7 +3,6 @@
 INCLUDE "build/defs.inc"
 
 P1   EQU $ff00
-DIVR EQU $ff04
 LCDC EQU $ff40
 LY   EQU $ff44
 BGP  EQU $ff47
@@ -20,6 +19,7 @@ KEY_START EQU $80
 
 SECTION "Vars", WRAM0[$c000]
 wMode::      ds 1
+wFrame::     ds 2
 wHeld:       ds 1
 wKeys:       ds 1
 wSeconds::   ds 1
@@ -60,7 +60,6 @@ Boot:
     ld de, $8000
     ld bc, TILES_LEN
     call Copy
-    xor a
     ld a, $e4
     ldh [BGP], a
     ld a, MODE_TITLE
@@ -69,16 +68,25 @@ Boot:
 
 MainLoop:
     call WaitFrame
+    ld hl, wFrame
+    inc [hl]
+    jr nz, .frame
+    inc hl
+    inc [hl]
+.frame
     call ReadPad
     ld a, [wMode]
     cp MODE_TITLE
-    call z, UpdateTitle
-    ld a, [wMode]
+    jr z, .title
     cp MODE_PLAY
-    call z, UpdatePlay
-    ld a, [wMode]
-    cp MODE_OVER
-    call z, UpdateOver
+    jr z, .play
+    call UpdateOver
+    jr MainLoop
+.title
+    call UpdateTitle
+    jr MainLoop
+.play
+    call UpdatePlay
     jp MainLoop
 
 WaitFrame:
@@ -240,11 +248,9 @@ StartGame:
     ld [wScore], a
     ld a, 2
     ld [wPlayerSpot], a
-    ldh a, [DIVR]
-    and a
-    jr nz, .seeded
+    xor a
+    ld [wFishSpot], a
     ld a, $5d
-.seeded
     ld [wRng], a
     call SetupPlay
     ret
@@ -299,17 +305,12 @@ UpdatePlay:
     ld [wBite], a
     ld [wBiteTick], a
     call DrawScore
-    ld hl, TextCaught
-    jr .message
+    call DrawCaughtFish
+    jp DrawBiteStatus
 .wrong_pool
-    ld hl, TextWrong
-    jr .message
+    ret
 .no_bite
-    ld hl, TextWait
-.message
-    ld b, 1
-    ld c, 14
-    jp PrintAt
+    ret
 
 UpdateClock:
     ld hl, wClockTick
@@ -333,10 +334,7 @@ UpdateBite:
     ret nz
     xor a
     ld [wBite], a
-    ld hl, TextWait
-    ld b, 1
-    ld c, 14
-    jp PrintAt
+    jp DrawBiteStatus
 
 UpdateFishTimer:
     ld hl, wFishTick
@@ -348,19 +346,12 @@ UpdateFishTimer:
     ld [wBite], a
     ld a, 28
     ld [wBiteTick], a
-    ld hl, TextBite
-    ld b, 1
-    ld c, 14
-    jp PrintAt
+    jp DrawBiteStatus
 
 ; Each pool is four tiles apart. Select a new pool with a small LFSR.
 MoveFish:
-    ld a, [wFishSpot]
-    call SpotColumn
-    ld b, a
-    ld c, 10
     ld a, T_WAVE
-    call PutTile
+    call PutFishTile
     ld a, [wRng]
     srl a
     jr nc, .store_rng
@@ -375,33 +366,62 @@ MoveFish:
     jr .modulo
 .new_spot
     ld [wFishSpot], a
-    call SpotColumn
-    ld b, a
-    ld c, 10
     ld a, T_FISH
-    jp PutTile
+    jp PutFishTile
 
-SpotColumn:
+FishAddress:
     add a
     add a
-    add 2
+    add $42
+    ld e, a
+    ld d, $99
+    ret
+
+CursorAddress:
+    add a
+    add a
+    add $82
+    ld e, a
+    ld d, $99
+    ret
+
+PutFishTile:
+    ld b, a
+    ld a, [wFishSpot]
+    call FishAddress
+    ld a, b
+    ld [de], a
+    ret
+
+PutCursorTile:
+    ld b, a
+    ld a, [wPlayerSpot]
+    call CursorAddress
+    ld a, b
+    ld [de], a
     ret
 
 EraseCursor:
-    ld a, [wPlayerSpot]
-    call SpotColumn
-    ld b, a
-    ld c, 12
     xor a
-    jp PutTile
+    jp PutCursorTile
 
 DrawCursor:
-    ld a, [wPlayerSpot]
-    call SpotColumn
-    ld b, a
-    ld c, 12
     ld a, T_ARROW
-    jp PutTile
+    jp PutCursorTile
+
+DrawCaughtFish:
+    ld a, T_CATCH
+    jp PutFishTile
+
+DrawBiteStatus:
+    ld a, [wBite]
+    and a
+    ld a, "."
+    jr z, .status
+    ld a, "!"
+.status
+    ld [$99c7], a
+    ret
 
 DrawTime:
     ld a, [wSeconds]
@@ -503,10 +523,11 @@ SetupPlay:
     call DrawPonds
     call DrawFish
     call DrawCursor
-    ld hl, TextWait
+    ld hl, TextStatus
     ld b, 1
     ld c, 14
     call PrintAt
+    call DrawBiteStatus
     ld hl, TextMove
     ld b, 1
     ld c, 16
@@ -576,12 +597,8 @@ DrawPonds:
     ret
 
 DrawFish:
-    ld a, [wFishSpot]
-    call SpotColumn
-    ld b, a
-    ld c, 10
     ld a, T_FISH
-    jp PutTile
+    jp PutFishTile
 
 SECTION "Text", ROM0
 TextTitle:    db "MOONPOOL", 0
@@ -596,14 +613,11 @@ TextTime:     db "TIME:", 0
 TextScore:    db "CATCH:", 0
 TextSky:      db "UNDER THE MOON", 0
 TextLabels:   db "A   B   C   D   E", 0
-TextWait:     db "WAIT FOR A BITE", 0
-TextBite:     db "BITE! REEL IN NOW", 0
-TextCaught:   db "NICE CATCH!", 0
-TextWrong:    db "NO FISH HERE", 0
+TextStatus:   db "BITE:", 0
 TextMove:     db "LEFT/RIGHT: MOVE", 0
 TextReelKey:  db "A: REEL DURING BITE", 0
 TextTideOut:  db "TIDE'S OUT", 0
-TextAgain:    db "A / START: FISH AGAIN", 0
+TextAgain:    db "A/START: FISH AGAIN", 0
 TextTitleKey: db "B: TITLE", 0
 
 SECTION "PondCount", WRAM0
