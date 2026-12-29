@@ -432,8 +432,7 @@ func:execute<B: Bus> = NIL(Cpu->:c, B->:bus, uint8:op) never fails {
             c.f = r.flags;
         },
         (0F9hex) {                                                              // LD SP, HL
-            drop bus.counting(raw hl(c));
-            drop bus.idle();
+            drop bus.counting(raw hl(c)); drop bus.idle();
             c.sp = raw hl(c);
         },
         (0F3hex) { c.ime = false; c.ei_delay = false; },                     // DI
