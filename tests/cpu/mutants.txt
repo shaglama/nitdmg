@@ -39,7 +39,7 @@ src/cpu.npk :: x & ~(1u8 << n) ==> x ^ (1u8 << n)
 src/cpu.npk :: (0F3hex) { c.ime = false; c.ei_delay = false; } ==> (0F3hex) { c.ei_delay = false; }
 src/cpu.npk :: (76hex) { drop halt(c, bus); } ==> (76hex) { }
 # --- when things happen on the bus
-src/cpu.npk :: (0F9hex) { drop bus.idle(); c.sp ==> (0F9hex) { c.sp
+src/cpu.npk :: drop bus.counting(raw hl(c)); drop bus.idle(); ==> drop bus.counting(raw hl(c));
 src/cpu.npk :: drop push8(c, bus, raw high(v)); ==> drop bus.idle(); drop push8(c, bus, raw high(v));
 # --- EI, HALT, STOP and interrupts
 src/cpu.npk :: if (enabling && c.ei_delay) { ==> if (c.ei_delay) {
