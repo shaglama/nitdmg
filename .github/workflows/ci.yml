@@ -1,0 +1,284 @@
+# All nitdmg gates (from scripts/test.sh) on GitHub-hosted ubuntu-24.04 runners, split into
+# parallel jobs so long unoptimised ROM runs and timing-sensitive window checks stay within
+# clean time budgets. Every tool comes from .github/ci/pins.env and is checked by sha256;
+# nothing here uses a secret.
+#
+# Mutation testing (scripts/mutants.sh, ~45 min local) stays local.
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  core-and-proofs:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Read pins
+        id: pins
+        run: |
+          source .github/ci/pins.env
+          echo "npkc=$NITPICK_COMMIT" >> "$GITHUB_OUTPUT"
+
+      - name: Tool cache (keyed by the compiler commit and the CI files)
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/nitdmg-tools
+          key: nitdmg-tools-ubuntu-24.04-npkc-${{ steps.pins.outputs.npkc }}-${{ hashFiles('.github/ci/**') }}
+
+      - name: SingleStepTests/sm83 cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: tests/vendor/sm83
+          key: nitdmg-sm83-${{ hashFiles('scripts/common.sh') }}
+
+      - name: Set up pinned tools
+        run: bash .github/ci/setup-tools.sh "$HOME/nitdmg-tools"
+
+      - name: Build and run CPU, unit, player, and proof gates
+        run: |
+          set -euo pipefail
+          source "$HOME/nitdmg-tools/env.sh"
+          sh scripts/toolchain.sh
+          sh -eu -c '. "$0"; fetch_commit "$SM83_REPO" "$SM83_COMMIT" tests/vendor/sm83' scripts/common.sh
+
+          jobs=()
+          for program in tests/cpu/sst tests/cpu/control tests/machine/parts tests/sound/sounds tests/window/player; do
+            sh scripts/build.sh "$program.npk" & jobs+=("$!")
+            sh scripts/build.sh "$program.npk" -O0 & jobs+=("$!")
+          done
+          sh scripts/build.sh tests/cpu/bench.npk & jobs+=("$!")
+          for job in "${jobs[@]}"; do wait "$job"; done
+
+          echo "== SingleStepTests/sm83, optimised"
+          build/sst tests/vendor/sm83/v1
+          echo "== SingleStepTests/sm83, unoptimised"
+          build/sst.O0 tests/vendor/sm83/v1
+          echo "== the CPU's control behaviour, optimised"
+          build/control
+          echo "== the CPU's control behaviour, unoptimised"
+          build/control.O0
+          echo "== the parts around it, optimised"
+          build/parts
+          echo "== the parts around it, unoptimised"
+          build/parts.O0
+          echo "== what is heard, optimised"
+          build/sounds
+          echo "== what is heard, unoptimised"
+          build/sounds.O0
+          echo "== player features, optimised"
+          build/player
+          echo "== player features, unoptimised"
+          build/player.O0
+          echo "== proofs"
+          sh scripts/prove.sh
+          echo "== speed"
+          build/bench
+
+  roms-o2:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Read pins
+        id: pins
+        run: |
+          source .github/ci/pins.env
+          echo "npkc=$NITPICK_COMMIT" >> "$GITHUB_OUTPUT"
+
+      - name: Tool cache (keyed by the compiler commit and the CI files)
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/nitdmg-tools
+          key: nitdmg-tools-ubuntu-24.04-npkc-${{ steps.pins.outputs.npkc }}-${{ hashFiles('.github/ci/**') }}
+
+      - name: Test ROMs cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            tests/vendor/acid2
+            tests/vendor/blargg
+            tests/vendor/gambatte
+            tests/vendor/mealybug
+            tests/vendor/mooneye
+            tests/vendor/mooneye-source
+            tests/vendor/rtc3test
+          key: nitdmg-roms-ubuntu-24.04-${{ hashFiles('scripts/common.sh', 'scripts/fetch-roms.sh', 'tests/roms/SHA256SUMS', '.github/ci/pins.env') }}
+
+      - name: Set up pinned tools
+        run: bash .github/ci/setup-tools.sh "$HOME/nitdmg-tools"
+
+      - name: Build nitdmg (-O2) and run all test ROMs
+        run: |
+          set -euo pipefail
+          source "$HOME/nitdmg-tools/env.sh"
+          sh scripts/toolchain.sh
+          sh scripts/fetch-roms.sh
+          sh scripts/build.sh run/nitdmg.npk
+          echo "== test ROMs, optimised"
+          sh scripts/roms.sh build/nitdmg
+          echo "== speed"
+          build/nitdmg tests/vendor/blargg/cpu_instrs/cpu_instrs.gb --until blargg --speed | tail -n 1
+
+  roms-o0-public:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Read pins
+        id: pins
+        run: |
+          source .github/ci/pins.env
+          echo "npkc=$NITPICK_COMMIT" >> "$GITHUB_OUTPUT"
+
+      - name: Tool cache (keyed by the compiler commit and the CI files)
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/nitdmg-tools
+          key: nitdmg-tools-ubuntu-24.04-npkc-${{ steps.pins.outputs.npkc }}-${{ hashFiles('.github/ci/**') }}
+
+      - name: Test ROMs cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            tests/vendor/acid2
+            tests/vendor/blargg
+            tests/vendor/gambatte
+            tests/vendor/mealybug
+            tests/vendor/mooneye
+            tests/vendor/mooneye-source
+            tests/vendor/rtc3test
+          key: nitdmg-roms-ubuntu-24.04-${{ hashFiles('scripts/common.sh', 'scripts/fetch-roms.sh', 'tests/roms/SHA256SUMS', '.github/ci/pins.env') }}
+
+      - name: Set up pinned tools
+        run: bash .github/ci/setup-tools.sh "$HOME/nitdmg-tools"
+
+      - name: Build nitdmg (-O0) and run public test ROM sets
+        run: |
+          set -euo pipefail
+          source "$HOME/nitdmg-tools/env.sh"
+          sh scripts/toolchain.sh
+          sh scripts/fetch-roms.sh
+          sh scripts/build.sh run/nitdmg.npk -O0
+          for set in blargg mooneye gambatte acid2 mealybug rtc3test; do
+            echo "== test ROMs ($set), unoptimised"
+            sh scripts/roms.sh build/nitdmg.O0 "$set"
+          done
+
+  roms-o0-ours:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Read pins
+        id: pins
+        run: |
+          source .github/ci/pins.env
+          echo "npkc=$NITPICK_COMMIT" >> "$GITHUB_OUTPUT"
+
+      - name: Tool cache (keyed by the compiler commit and the CI files)
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/nitdmg-tools
+          key: nitdmg-tools-ubuntu-24.04-npkc-${{ steps.pins.outputs.npkc }}-${{ hashFiles('.github/ci/**') }}
+
+      - name: Set up pinned tools
+        run: bash .github/ci/setup-tools.sh "$HOME/nitdmg-tools"
+
+      - name: Build nitdmg (-O0) and run team ROMs
+        run: |
+          set -euo pipefail
+          source "$HOME/nitdmg-tools/env.sh"
+          sh scripts/toolchain.sh
+          sh scripts/build.sh run/nitdmg.npk -O0
+          echo "== team ROMs (ours), unoptimised"
+          sh scripts/roms.sh build/nitdmg.O0 ours
+
+  window:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Read pins
+        id: pins
+        run: |
+          source .github/ci/pins.env
+          echo "npkc=$NITPICK_COMMIT" >> "$GITHUB_OUTPUT"
+
+      - name: Tool cache (keyed by the compiler commit and the CI files)
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/nitdmg-tools
+          key: nitdmg-tools-ubuntu-24.04-npkc-${{ steps.pins.outputs.npkc }}-${{ hashFiles('.github/ci/**') }}
+
+      - name: Test ROMs cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            tests/vendor/acid2
+            tests/vendor/blargg
+            tests/vendor/gambatte
+            tests/vendor/mealybug
+            tests/vendor/mooneye
+            tests/vendor/mooneye-source
+            tests/vendor/rtc3test
+          key: nitdmg-roms-ubuntu-24.04-${{ hashFiles('scripts/common.sh', 'scripts/fetch-roms.sh', 'tests/roms/SHA256SUMS', '.github/ci/pins.env') }}
+
+      - name: Set up pinned tools
+        run: bash .github/ci/setup-tools.sh "$HOME/nitdmg-tools"
+
+      - name: Build player (-O2 and -O0) and run window gates
+        run: |
+          set -euo pipefail
+          source "$HOME/nitdmg-tools/env.sh"
+          sh scripts/toolchain.sh
+          sh scripts/fetch-roms.sh
+
+          jobs=()
+          sh scripts/build.sh run/play.npk & jobs+=("$!")
+          sh scripts/build.sh run/play.npk -O0 & jobs+=("$!")
+          sh scripts/build.sh run/nitdmg.npk & jobs+=("$!")
+          for job in "${jobs[@]}"; do wait "$job"; done
+
+          echo "== the window, optimised (functional)"
+          sh scripts/window.sh build/play "picture buttons saves states menu extras refusals steps manager"
+          echo "== the window, optimised (speed)"
+          sh scripts/window.sh build/play speed
+          echo "== the window, optimised (sound)"
+          sh scripts/window.sh build/play sound
+          echo "== the window, optimised (trouble)"
+          sh scripts/window.sh build/play trouble
+          echo "== the window, unoptimised (functional)"
+          sh scripts/window.sh build/play.O0 "picture saves states menu extras"
+          echo "== the window, unoptimised (buttons)"
+          sh scripts/window.sh build/play.O0 buttons
