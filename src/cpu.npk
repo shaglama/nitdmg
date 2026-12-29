@@ -16,8 +16,13 @@
 // interrupt, that opcode is thrown away, and the read was the first of the
 // interrupt's five M-cycles.
 //
+// An idle M-cycle has an address on the bus too, and one in OAM can corrupt it. Where
+// that's a register, `counting` says so just before. Where nothing does, it's 0000 or, in
+// JR, 00 and PC's high byte, which can't do any harm.
+//
 // Written from the Pan Docs (CPU registers and flags, the instruction set,
-// interrupts, `halt`, and the STOP chart).
+// interrupts, `halt`, and the STOP chart) and, for the address in an idle M-cycle,
+// Gekkio's "Game Boy: Complete Technical Reference".
 
 mod:cpu;
 
@@ -270,6 +275,7 @@ func:execute_cb<B: Bus> = NIL(Cpu->:c, B->:bus, uint8:op) never fails {
 // and PC stays where it is: the HALT bug. With IME on it isn't seen as one, but the
 // interrupt's return address is then the HALT, which is run again.
 func:halt<B: Bus> = NIL(Cpu->:c, B->:bus) never fails {
+    drop bus.counting(c.pc);
     drop bus.idle();
     if (raw bus.pending() != 0u8) { c.halt_bug = true; c.woken = true; }
     else { c.mode = Mode.Halted; }
@@ -425,7 +431,11 @@ func:execute<B: Bus> = NIL(Cpu->:c, B->:bus, uint8:op) never fails {
             drop set_hl(c, r.value);
             c.f = r.flags;
         },
-        (0F9hex) { drop bus.idle(); c.sp = raw hl(c); },                        // LD SP, HL
+        (0F9hex) {                                                              // LD SP, HL
+            drop bus.counting(raw hl(c));
+            drop bus.idle();
+            c.sp = raw hl(c);
+        },
         (0F3hex) { c.ime = false; c.ei_delay = false; },                     // DI
         (0FBhex) { c.ei_delay = true; },                                        // EI
         (*)      { c.mode = Mode.Locked; }
@@ -474,6 +484,7 @@ pub func:cpu_step<B: Bus> = NIL(Cpu->:c, B->:bus) never fails {
         // costs nothing: it goes on as it would after a row of NOPs. (An interrupt
         // that comes late in an M-cycle counts as the next one's.)
         (Mode.Halted) {
+            drop bus.counting(c.pc);
             drop bus.idle();
             if (raw bus.waking() != 0u8) { c.mode = Mode.Running; c.woken = true; }
             pass NIL;

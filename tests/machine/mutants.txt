@@ -136,6 +136,8 @@ src/ppu.npk :: ((a ^ c) & (b ^ c)) ^ c : b | (a & c) ==> b | (a & c) : b | (a & 
 src/ppu.npk :: (b & (a | c | d)) | (a & c & d) ==> b | (a & c & d)
 src/ppu.npk :: drop copy_row(p, row - 1i64, row - 2i64); ==> 
 src/cpu.npk ::     if (which >= 2u8) { drop bus.counting(at); } ==>     
+src/cpu.npk ::             drop bus.counting(c.pc); ==>             
+src/cpu.npk ::             drop bus.counting(raw hl(c)); ==>             
 # --- the background and the window
 src/pixels.npk :: pass (d.line =>! uint8) +% v.scy; ==> pass d.line =>! uint8;
 src/pixels.npk :: (d.x +% v.scx) >> 3u8 ==> d.x >> 3u8
