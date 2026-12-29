@@ -6,7 +6,7 @@
 // Pan Docs say, but for two things that come from mooneye's tests: a push landing
 // on IE (`ie_push`), and an interrupt arriving in the M-cycle of a fetch or of
 // HALT's sleep (`rapid_toggle` and the halt tests). The test ROMs judge EI, HALT
-// and interrupts; nothing planned judges STOP or the missing opcodes.
+// and interrupts too. STOP and the missing opcodes are judged here alone.
 
 mod:control;
 
