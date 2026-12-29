@@ -91,7 +91,9 @@ trap stop EXIT
 trap 'exit 1' INT TERM
 
 # display WIDTHxHEIGHTxDEPTH [OPTIONS]: a new one. Each part has a number of its own,
-# so two that start together can't take the same display.
+# so two that start together can't take the same display. Without -noreset, Xvfb starts over
+# whenever its last client leaves. The xdotool that looks for the player's window comes and goes, and a
+# player that connected at that moment lost its display.
 display() {
     [ -z "$server" ] || { kill "$server" 2>/dev/null || true; wait "$server" 2>/dev/null || true; }
     server=
@@ -111,9 +113,9 @@ display() {
     while [ "$try" -lt 10 ]; do
         : > server.log
         if [ "$n" -ge 1000 ]; then
-            Xvfb -screen 0 "$screen" -nolisten tcp "$@" ":$n" 2> server.log &
+            Xvfb -screen 0 "$screen" -noreset -nolisten tcp "$@" ":$n" 2> server.log &
         else
-            Xvfb -screen 0 "$screen" -nolisten tcp ":$n" "$@" 2> server.log &
+            Xvfb -screen 0 "$screen" -noreset -nolisten tcp ":$n" "$@" 2> server.log &
         fi
         server=$!
         for i in $(seq 100); do
@@ -315,8 +317,8 @@ part_buttons() {
     command -v setxkbmap >/dev/null 2>&1 ||
         { say "setxkbmap isn't here, so a keyboard with two layouts is SKIPPED"; return; }
     # Two layouts, American and German, where Y and Z have changed places. The keys go by the
-    # first. (Without -noreset, Xvfb forgets them again as soon as setxkbmap has ended.)
-    display 800x600x24 -noreset
+    # first.
+    display 800x600x24
     setxkbmap -layout us,de
     cp pad.gb two.gb
     begin two.gb
