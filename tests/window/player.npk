@@ -91,7 +91,12 @@ func:banks = NIL(Tally->:t, NioW->:out) {
     relay check(t, out, "ROM and RAM bank registers", raw copy.read(4000hexu16) == 77u8 && raw copy.read(0A000hexu16) == 42u8);
     drop copy.write(6000hexu16, 1u8);
     drop copy.write(4000hexu16, 8u8);
-    pass relay check(t, out, "clock latches", raw copy.read(0A000hexu16) == 46u8);
+    relay check(t, out, "clock latches", raw copy.read(0A000hexu16) == 46u8);
+    for (int64:i in 0i64...100i64) { drop m.idle(); }               // the DMA has the bus until then
+    drop m.write(6000hexu16, 1u8);                                  // and the clock is looked at
+    drop machine_reset(@m);
+    Result<string>:after = snapshot_write(@c, @m, id);
+    pass relay check(t, out, "a state can be saved right after a reset", !after.is_error);
 };
 
 func:gamepads = NIL(Tally->:t, NioW->:out) {
