@@ -25,8 +25,9 @@ pub trait:Bus = {
     // is also what time passing in HALT and STOP looks like from here.
     func:idle = NIL(Self->:self) never fails;
 
-    // The CPU's 16-bit counter steps `addr` up or down in the M-cycle that the next
-    // call passes, and that puts `addr` on the address bus: no time.
+    // `addr` is on the address bus in the M-cycle that the next call passes, whatever that
+    // call does: no time. It's mostly the CPU's 16-bit counter that puts it there, to step it
+    // up or down.
     func:counting = NIL(Self->:self, uint16:addr) never fails;
 
     // What a read of `addr` would have found in the M-cycle that just passed, no

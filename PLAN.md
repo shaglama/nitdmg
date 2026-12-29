@@ -132,6 +132,7 @@ Nothing that can be judged without sound is known to fail.
 - **The first line after the LCD goes on:** that it finds no objects.
 - **The small ® left in VRAM by the boot ROM.** Its shape was taken from the Mealybug tests' pictures, some of which show it. The logo beside it comes from the cartridge's own header.
 - **The dot at which a program starts.** We start on dot 400 of line 153. `boot_hwio` passes from dot 280 to dot 440, so it can't say which.
+- **OAM corruption by a CPU asleep in HALT.** With PC in OAM we corrupt it as `INC rr` would. That PC stays on the address bus follows from how HALT wakes, but the documents say nothing of what it does to OAM.
 - **From parts 2 and 3:** the MBC5's RAM switch, what the CPU sees on a bus that OAM DMA has taken, the joypad's interrupt, STOP, and an external serial clock. The MBC3's clock is off this list, thanks to rtc3test.
 
 **What the next parts find here.** `ppu.video.screen` holds the finished frame, a byte a pixel from 0, the lightest, to 3, and `ppu.frames` counts the VBlanks. `machine_hold` takes the buttons. The sound's registers, FF10-FF3F, fall through to "nothing there" in `registers_read` and `registers_write`, and `tick` is where the sound moves on. `mode` in `src/ppu.npk` is what STAT says, which isn't always what the PPU is doing.
@@ -241,3 +242,7 @@ In three launches of the windowed player on Xvfb, a three-turn record for the se
 ### Improvement run, 2026-12-28
 
 The compiler pin moved to Nitpick `2ab8d2c4`. On a DMG, LCDC.0 now keeps the window from opening, as the Pan Docs say: with the background off, mode 3 is as long as with the window switched off. The player gained `--help`, remappable keys and pad buttons, recent ROMs, reset, mute, fullscreen, help, a pause overlay and hold-Tab fast-forward. A picture after 999 shots says so, a `write` of no bytes no longer spins, and a shared state folder is locked. Z3 proved 379 of 379 run-time checks it can be asked about. `scripts/test.sh` passed: 500,000 CPU cases, 183 machine checks, 137 sound checks, 31 player checks, every test ROM, the window, and the proofs.
+
+### Fixes after an outside review, 2026-12-29
+
+A reset stopped the MBC3's clock until the machine had run as long as before it, and no state could be saved in that time. The clock now goes on through a reset. Two idle M-cycles had no address on the bus: `LD SP, HL` has HL there, by Gekkio's reference, and HALT has PC. Each fix has tests that fail without it. The machine's own checks are 189 now and the player's 32.

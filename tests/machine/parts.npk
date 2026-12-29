@@ -762,6 +762,52 @@ func:strains = NIL(Tally->:t, NioW->:out) {
     pass NIL;
 };
 
+// Does this program, run from `at`, change OAM? It starts 20 M-cycles before line 0, in VBlank,
+// with HL at `hl`, and goes on past the scans of two lines. OAM holds a number in each byte, less where
+// the program is.
+func:harms = bool(uint16:at, fixed uint8[]:program, uint16:hl) {
+    Machine:m = relay machine(00hexu8, 2i64, 0u8);
+    Cpu:c = raw cpu_after_boot(0u8);
+    drop to_line(@m, 1i64);
+    drop to_line(@m, 153i64);
+    drop wait(@m, 94i64);
+    for (int64:i in 0i64...160i64) { m.ppu.video.oam[i] = i =>! uint8; }
+    for (int64:i in 0i64...program.len) { drop put(@m, at +% (i =>! uint16), program[i]); }
+    uint8[160]:before = m.ppu.video.oam;
+    c.h = (hl >> 8u16) =>! uint8;
+    c.l = hl =>! uint8;
+    c.pc = at;
+    int64:until = m.cycles + 250i64;
+    while (m.cycles < until) decreases until - m.cycles { drop cpu_step(@c, @m); }
+    bool:same = true;
+    for (int64:i in 0i64...160i64) { if (m.ppu.video.oam[i] != before[i]) { same = false; } }
+    pass !same;
+};
+
+// What's on the address bus when the CPU does nothing with it.
+func:idles = NIL(Tally->:t, NioW->:out) {
+    uint8[2]:halt = [76hexu8, 0u8];
+    relay check(t, out, "a HALT in WRAM leaves OAM alone", !(relay harms(0C000hexu16, halt[0i64...2i64], 0FE20hexu16)));
+    relay check(t, out, "asleep in OAM it has PC on the bus, and corrupts it", relay harms(0FE20hexu16, halt[0i64...2i64], 0u16));
+    // HALT at the end of WRAM's echo, so that only its second M-cycle has an address in OAM.
+    Machine:m = relay machine(00hexu8, 2i64, 0u8);
+    Cpu:c = raw cpu_after_boot(0u8);
+    drop put(@m, 0FDFFhexu16, 76hexu8);
+    c.pc = 0FDFFhexu16;
+    drop to_line(@m, 10i64);
+    drop wait(@m, 8i64);
+    for (int64:i in 0i64...160i64) { m.ppu.video.oam[i] = i =>! uint8; }
+    drop cpu_step(@c, @m);
+    bool:same = true;
+    for (int64:i in 0i64...160i64) { if (m.ppu.video.oam[i] != i =>! uint8) { same = false; } }
+    relay check(t, out, "and so it does while it's being run", c.mode == Mode.Halted && c.pc == 0FE00hexu16 && !same);
+    // LD SP, HL; JR back to it.
+    uint8[3]:again = [0F9hexu8, 18hexu8, 0FDhexu8];
+    relay check(t, out, "LD SP, HL leaves OAM alone when HL is elsewhere", !(relay harms(0C000hexu16, again[0i64...3i64], 0C100hexu16)));
+    relay check(t, out, "and corrupts it when HL is in it", relay harms(0C000hexu16, again[0i64...3i64], 0FE20hexu16));
+    pass NIL;
+};
+
 // --- the runner's buttons ----------------------------------------------------------------------------------------
 
 func:held_at = uint8(Keys->:k, int64:frame) { pass (relay keys_at(k, frame)) ?? 0FFhexu8; };
@@ -1086,6 +1132,7 @@ func:everything = NIL(Tally->:t, NioW->:out) {
     relay windows(t, out);
     relay objects(t, out);
     relay strains(t, out);
+    relay idles(t, out);
     relay scripts(t, out);
     relay verdicts(t, out);
     relay saves(t, out);
