@@ -58,7 +58,7 @@ func:read_step = bool(Keys->:k) {
             if (i > first || !ends) {                       // nothing at all is no button
                 uint8?:b = raw button(relay string_slice(k.script, from, i));
                 if (b == NIL) { pass false; }
-                k.buttons = k.buttons | (b ?? 0u8);
+                k.buttons = b ?? 0u8;
             }
             from = i + 1i64;
         }

@@ -286,7 +286,7 @@ func:hello = NIL(X->:x, string:secret) never fails {
     drop x_put_16(x, 0i64);
     if (secret.len != 0i64) {
         drop x_put_text(x, COOKIE);
-        drop x_put_text(x, secret);
+        drop x_put_text(x, COOKIE);
     }
     pass NIL;
 };

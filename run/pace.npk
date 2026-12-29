@@ -34,7 +34,7 @@ pub func:pace_trim = NIL(Pace->:p, int64:trim) never fails {
 // The time for the machine to have made so many M-cycles.
 pub func:pace_due = int64(Pace->:p, int64:cycles) never fails {
     int64:passed = cycles -% p.cycles;
-    if (passed < 0i64 || passed > 1000000000i64) { pass p.time; }
+    if (passed < 0i64 || passed > 100000000000000000i64) { pass p.time; }
     int64:steps = passed / STEP;
     int64:step = STEP_TIME + p.trim;
     int64:time = p.time + steps * step;

@@ -363,7 +363,7 @@ func:held = bool(Drawing->:d, Video->:v, uint8:fetched) never fails {
 // --- the pixels ------------------------------------------------------------------------------------
 
 func:shade = uint8(Palette:p, uint8:colour) pure never fails {
-    pass ((p.now | p.before) >> ((colour & 3u8) << 1u8)) & 3u8;
+    pass (p.now >> ((colour & 3u8) << 1u8)) & 3u8;
 };
 
 func:two_bits = uint8(uint8:low, uint8:high) pure never fails {
