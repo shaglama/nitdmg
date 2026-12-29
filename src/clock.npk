@@ -71,6 +71,14 @@ func:catch_up = NIL(Clock->:c, int64:now) never fails {
     pass NIL;
 };
 
+// The count of M-cycles is about to start again from 0, as it does in a reset. The
+// clock keeps going: what has gone by until `now` is counted first.
+pub func:clock_recount = NIL(Clock->:c, int64:now) never fails {
+    drop catch_up(c, now);
+    c.seen = 0i64;
+    pass NIL;
+};
+
 // The five registers as they are now.
 pub func:clock_running = uint8[5](Clock->:c, int64:now) never fails {
     drop catch_up(c, now);

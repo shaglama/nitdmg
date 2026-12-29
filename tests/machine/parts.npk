@@ -300,6 +300,17 @@ func:clocks = NIL(Tally->:t, NioW->:out) {
     drop put(@m, 0A000hexu16, 1u8);
     drop put(@m, 4000hexu16, 0u8);
     relay check(t, out, "and the RAM is still there behind it", raw get(@m, 0A000hexu16) == 99hexu8);
+
+    // A reset starts the count of M-cycles again, and the cartridge doesn't notice: half a second
+    // before it and half after make a second. Nothing looks at the clock in between.
+    drop set(@m, 0u8, 0u8, 0u8, 0u8, 0u8);
+    drop later(@m, 5i64);
+    m.cycles = m.cycles +% (SECOND / 2i64);
+    drop machine_reset(@m);
+    m.cycles = m.cycles +% (SECOND / 2i64);
+    drop put(@m, 0000hexu16, 0Ahexu8);
+    drop latch(@m);
+    relay check(t, out, "the clock goes on through a reset", raw reads(@m, 6u8, 0u8, 0u8, 0u8, 0u8));
     pass NIL;
 };
 

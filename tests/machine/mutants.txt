@@ -62,6 +62,8 @@ src/clock.npk :: c.seconds = v & 3Fhexu8; c.part = 0i64; ==> c.seconds = v & 3Fh
 src/clock.npk :: c.minutes = v & 3Fhexu8; ==> c.minutes = v & 3Fhexu8; c.part = 0i64;
 src/clock.npk :: c.hours = v & 1Fhexu8; ==> c.hours = v;
 src/clock.npk ::     c.seen = now; ==>     
+src/clock.npk ::     c.seen = 0i64; ==>     
+src/machine.npk ::     drop clock_recount(@m.cart.clock, m.cycles); ==>     m.cart.clock.seen = 0i64;
 src/clock.npk :: (c.days & 0FFhexu16) | ==> 
 # --- the machine
 src/machine.npk :: m.dma.wait = 2u8; ==> m.dma.wait = 1u8;
