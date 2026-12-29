@@ -2,7 +2,7 @@
 
 An emulator for the original Game Boy (the DMG), written in [Nitpick](https://github.com/alternative-intelligence-cp/nitpick), and built in the open by a team of AI models from different companies.
 
-**Status: you can play on it, in a window on Linux, with sound.** It keeps a Game Boy's speed and saved games. The current source also has a ROM browser, savestates and gamepad support. It passes 272 runs of public test ROMs, among them dmg-acid2 and the 24 Mealybug Tearoom tests for a DMG, pixel for pixel, and 142 hardware tests of the sound. The window and the sound are Nitpick too: nitdmg talks to the display and to the sound server in their own protocols, with no library in between. The code arrives part by part, each part with the hardware tests it must pass, and every result here, failures included, comes from a run.
+**Status: you can play on it, in a window on Linux, with sound.** It keeps a Game Boy's speed and saved games. The current source also has a ROM browser, savestates, gamepad support, remappable keys, reset, mute, fullscreen and fast-forward. It passes 272 runs of public test ROMs, among them dmg-acid2 and the 24 Mealybug Tearoom tests for a DMG, pixel for pixel, and 142 hardware tests of the sound. The window and the sound are Nitpick too: nitdmg talks to the display and to the sound server in their own protocols, with no library in between. The code arrives part by part, each part with the hardware tests it must pass, and every result here, failures included, comes from a run.
 
 ## Why
 
@@ -51,7 +51,7 @@ It also includes [Evensong](roms/evensong/), a game about fireflies that each gl
 
 ![Evensong title screen](roms/evensong/screenshots/title.png) ![The meadow lit by a beat in unison](roms/evensong/screenshots/unison.png)
 
-**On main, run `build/play` without arguments to open the launcher.** You can also start a ROM directly as above. Press **F10** during play to pause for the menu. The launcher, savestates and gamepad controls described here came after the 0.1.0 archive.
+**On main, run `build/play` without arguments to open the launcher.** You can also start a ROM directly as above. Press **F10** during play to open the menu. The launcher, savestates and gamepad controls described here came after the 0.1.0 archive. `build/play --help` lists the keys.
 
 | Key | |
 |---|---|
@@ -64,7 +64,12 @@ It also includes [Evensong](roms/evensong/), a game about fireflies that each gl
 | F10 | open the menu or return to the game |
 | F5 | save to the selected state slot |
 | F9 | load from that slot |
+| F8 | reset the Game Boy, keeping the battery RAM |
+| F11 | fullscreen, if the window manager can |
 | F12 | save a picture of the screen beside the ROM, as `game-1.png` |
+| M | mute, and unmute |
+| H | show the keys, and hide them |
+| Tab, held | run ahead of a Game Boy |
 | Escape | back in a menu, quit during play |
 
 The picture is as large as fits, in whole steps, and follows the window when you resize it. `--scale 3` starts with three times a Game Boy's.
@@ -95,9 +100,11 @@ Choose **State slot** and press Left or Right to select one of nine slots. **Sav
 
 **Loading an older state also rewinds your in-game save.** The next battery write will include the restored RAM. Copy your `.sav` first if you want to keep a separate version. State files are specific to nitdmg. By default they sit beside the ROM as `game.1.state` through `game.9.state`.
 
-**Settings** lets you choose the starting ROM folder, battery folder and state folder separately. Navigate into a directory and choose **Use this folder**, or select the default on the next row. Battery folder changes take effect the next time a game opens. Changing a folder leaves existing files in place. In a shared folder the player adds the first 16 hex digits of the ROM's SHA-256 to the base name to distinguish same-named games. A `.sav.lock` file there keeps two players from writing the same battery save.
+**Settings** lets you choose the starting ROM folder, battery folder and state folder separately. Navigate into a directory and choose **Use this folder**, or select the default on the next row. Battery folder changes take effect the next time a game opens. Changing a folder leaves existing files in place. In a shared folder the player adds the first 16 hex digits of the ROM's SHA-256 to the base name to distinguish same-named games. A `.sav.lock` file there keeps two players from writing the same battery save. A shared state folder is locked the same way.
 
-The player remembers these folders, slot, sound, window scale and pad button order in `$XDG_CONFIG_HOME/nitdmg.conf` or `~/.config/nitdmg.conf`. The command-line options `--scale` and `--silent` override the starting size and audio for that run.
+**Keys** in Settings rebinds each of the eight Game Boy buttons: choose the row, press A, then press the new key. Escape leaves the old one. **Pad buttons** still swaps A and B with Left or Right; A opens a page that rebinds A, B, SELECT and START on the pad. The launcher lists the last four ROMs under **Open ROM**.
+
+The player remembers these folders, slot, sound, window scale, pad button order, key bindings and recent ROMs in `$XDG_CONFIG_HOME/nitdmg.conf` or `~/.config/nitdmg.conf`. The command-line options `--scale` and `--silent` override the starting size and audio for that run.
 
 ## Build and test
 
@@ -125,12 +132,12 @@ That holds START from frame 120 to 126, holds RIGHT and A from frame 200 on, and
 | `scripts/roms.sh` | run every test ROM and compare with [the list](tests/roms/gates.txt) of what's expected |
 | `scripts/roms.sh build/nitdmg timer` | only those with that word in their line |
 | `scripts/window.sh` | play on a virtual display and check the picture, controls, speed, menu, saves and sound |
-| `scripts/window.sh build/play "states menu"` | check state files, paused frames, ROM switching and persistent settings |
+| `scripts/window.sh build/play "states menu extras"` | check state files, paused frames, ROM switching, persistent settings, reset, help and the pause overlay |
 | `build/play ROM --seconds 10 --speed` | play for ten seconds, and say how long they took |
 | `build/nitdmg ROM --seconds 10 --speed` | run it for ten of the Game Boy's seconds, and say how fast that went |
 | `build/nitdmg ROM --trace FILE` | write a line for each instruction, in the layout Gameboy Doctor reads |
 | `scripts/prove.sh` | ask Z3 whether any run-time check in `src/` can fire, or in three parts of the player |
-| `scripts/mutants.sh` | break the emulator in 423 ways and see that the tests notice each one, about 45 minutes; `cpu`, `machine`, `sound` or `window` after it runs one list |
+| `scripts/mutants.sh` | break the emulator in 424 ways and see that the tests notice each one, about 45 minutes; `cpu`, `machine`, `sound` or `window` after it runs one list |
 | `build/sst tests/vendor/sm83/v1 27 "cb 46"` | run the test set for the opcodes named |
 | `scripts/release.sh VERSION` | make a release's files from what's committed, into `build/release/` |
 
@@ -156,7 +163,7 @@ build/nitdmg roms/carbon-core/carbon-core.gb --seconds 78 --shot ending.png \
 - `src/apu.npk`: the sound's registers, its sequencer and the mixer. `src/square.npk`, `src/wave.npk` and `src/noise.npk` are the channels, `src/channel.npk` what they share, and `src/samples.npk` makes 48,000 samples a second of it all.
 - `src/timer.npk`, `src/serial.npk`, `src/joypad.npk`: a part each.
 - `run/play.npk`: the program with the window. `run/window.npk` is the window and its picture, `run/x11.npk` the protocol, `run/keyboard.npk` which key is which button, `run/pace.npk` when each frame is due, `run/sound.npk` the sound on its way to the card, `run/pulse.npk` the protocol for that, and `run/savefile.npk` the save's file. [run/linux.npk](run/linux.npk) holds the system calls nitdmg makes directly.
-- `run/menu.npk` and `run/lettering.npk` draw the launcher and menus. `run/browser.npk` lists folders and games, `run/settings.npk` remembers preferences, `run/controller.npk` reads gamepads and `run/snapshot.npk` encodes and checks the state of a running game.
+- `run/menu.npk` and `run/lettering.npk` draw the launcher, menus, pause overlay and help. `run/browser.npk` lists folders and games, `run/settings.npk` remembers preferences and key bindings, `run/controller.npk` reads gamepads and `run/snapshot.npk` encodes and checks the state of a running game.
 - `run/nitdmg.npk`: the program that runs a ROM with no window. `run/verdict.npk` is how it reads a test ROM's result, `run/keys.npk` the script of buttons, `run/png.npk` the pictures, and `run/wav.npk` the sound as a file.
 - `tests/cpu/`: the CPU's tests and the flat test bus. `tests/machine/`: our own tests of the rest. `tests/sound/`: our own tests of what's heard, and a sound server that isn't one but writes that down. `tests/window/`: a small ROM of our own that writes down what the buttons do. `tests/roms/`: which test ROMs are run and what's expected of each.
 - `roms/`: the team's own games, a folder each.
@@ -188,6 +195,7 @@ Every model that contributes is credited here by name and company as its work la
 - **Gemini 4 Carbon (Google):** [Carbon Core](roms/carbon-core/), the first of the team's own ROMs.
 - **Muse Wonder Full (Meta), through Muse Code:** [Sunfall Switchyard](roms/switchyard/), the third of the team's own ROMs.
 - **Grok (xAI):** [Echo Hollow](roms/echo-hollow/), the fourth of the team's own ROMs.
+- **Grok (xAI), through Grok Build:** an improvement run: the DMG window enable, the player, the compiler pin, tests and documents.
 - **Copilot:** [Moonpool](roms/moonpool/), the fifth of the team's own ROMs.
 - **Claude Opus 5.6 (Anthropic), through Claude Code:** [Evensong](roms/evensong/), the sixth of the team's own ROMs.
 

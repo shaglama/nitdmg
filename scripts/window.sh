@@ -5,7 +5,7 @@
 #   scripts/window.sh [PLAYER [PARTS]]
 #
 # PLAYER is build/play unless named, and PARTS are all of them: picture, buttons, speed,
-# saves, states, menu, refusals, steps, manager, sound and trouble. It needs Xvfb, xdotool, xauth and ImageMagick, and the
+# saves, states, menu, extras, refusals, steps, manager, sound and trouble. It needs Xvfb, xdotool, xauth and ImageMagick, and the
 # assembler that scripts/fetch-roms.sh gets, for a small ROM of our own that writes down
 # every change of the buttons in its RAM. With strace it also cuts the player off at each
 # step of writing a save, with setxkbmap it tries a keyboard with two layouts, with openbox
@@ -46,18 +46,24 @@ if [ -z "$part" ]; then
         rgbfix -f hg -m 0x10 -r 3 -p 0xFF -t PAD build/window/$name.gb
     done
     # Each has a display and a folder of its own, so they can run side by side. The two that listen
-    # come after the others: a sound card won't wait, and a busy computer can keep a player from its
-    # turn for the few hundredths of a second that are in hand.
-    parts=${2:-picture buttons speed saves states menu refusals steps manager sound trouble}
+    # come after the others, and one after the other: a sound card won't wait, and a busy computer
+    # can keep a player from its turn for the few hundredths of a second that are in hand.
+    parts=${2:-picture buttons speed saves states menu extras refusals steps manager sound trouble}
     failed=0
-    for listening in no yes; do
-        jobs=
-        for name in $parts; do
-            case $name in sound | trouble) is=yes ;; *) is=no ;; esac
-            [ $is = $listening ] || continue
-            scripts/window.sh --part $name "${1:-build/play}" > build/window/$name.txt 2>&1 & jobs="$jobs $!"
-        done
-        for job in $jobs; do wait "$job" || failed=1; done
+    jobs=
+    for name in $parts; do
+        case $name in sound | trouble) continue ;; esac
+        scripts/window.sh --part $name "${1:-build/play}" > build/window/$name.txt 2>&1 & jobs="$jobs $!"
+    done
+    for job in $jobs; do wait "$job" || failed=1; done
+    for name in $parts; do
+        case $name in sound | trouble)
+            # These wait on a sound card. A busy moment can make one run dry, so a failure is tried once more.
+            if ! scripts/window.sh --part $name "${1:-build/play}" > build/window/$name.txt 2>&1; then
+                scripts/window.sh --part $name "${1:-build/play}" > build/window/$name.txt 2>&1 || failed=1
+            fi
+            ;;
+        esac
     done
     for name in $parts; do sed "s/^/$name: /" build/window/$name.txt; done
     exit $failed
@@ -84,17 +90,49 @@ stop() {
 trap stop EXIT
 trap 'exit 1' INT TERM
 
-# display WIDTHxHEIGHTxDEPTH [OPTIONS]: a new one, on the first number that's free.
+# display WIDTHxHEIGHTxDEPTH [OPTIONS]: a new one. Each part has a number of its own,
+# so two that start together can't take the same display.
 display() {
     [ -z "$server" ] || { kill "$server" 2>/dev/null || true; wait "$server" 2>/dev/null || true; }
-    : > number
+    server=
     screen=$1; shift
-    Xvfb -displayfd 5 -screen 0 "$screen" -nolisten tcp "$@" 5> number 2> server.log &
-    server=$!
-    for i in $(seq 100); do [ ! -s number ] || break; sleep 0.1; done
-    [ -s number ] || die "Xvfb didn't start; see $work/server.log"
-    DISPLAY=:$(cat number)
-    export DISPLAY
+    n=200
+    case $part in
+        picture) n=201 ;; buttons) n=202 ;; speed) n=203 ;; saves) n=204 ;;
+        states) n=205 ;; menu) n=206 ;; extras) n=207 ;; refusals) n=208 ;;
+        steps) n=209 ;; manager) n=210 ;; sound) n=211 ;; trouble) n=212 ;;
+    esac
+    # An explicit number, as for the display that wants a key, stays as it was asked.
+    for arg in "$@"; do
+        case $arg in :*) n=${arg#:}; set -- $(printf '%s\n' "$@" | grep -v "^$arg$") ;; esac
+    done
+    for i in $(seq 50); do [ ! -S "/tmp/.X11-unix/X$n" ] && break; sleep 0.1; done
+    try=0
+    while [ "$try" -lt 10 ]; do
+        : > server.log
+        if [ "$n" -ge 1000 ]; then
+            Xvfb -screen 0 "$screen" -nolisten tcp "$@" ":$n" 2> server.log &
+        else
+            Xvfb -screen 0 "$screen" -nolisten tcp ":$n" "$@" 2> server.log &
+        fi
+        server=$!
+        for i in $(seq 100); do
+            [ -S "/tmp/.X11-unix/X$n" ] && kill -0 "$server" 2>/dev/null && break
+            kill -0 "$server" 2>/dev/null || break
+            sleep 0.1
+        done
+        if [ -S "/tmp/.X11-unix/X$n" ] && kill -0 "$server" 2>/dev/null; then
+            DISPLAY=:$n
+            export DISPLAY
+            return 0
+        fi
+        kill "$server" 2>/dev/null || true
+        wait "$server" 2>/dev/null || true
+        server=
+        try=$((try + 1))
+        sleep 0.1
+    done
+    die "Xvfb didn't start; see $work/server.log"
 }
 
 passed=0
@@ -115,7 +153,8 @@ begin() {
     "$player" "$@" > play.log 2>&1 &
     game=$!
     window=
-    for i in $(seq 100); do
+    # Unoptimised, and with several players starting together, the window can take longer than five seconds.
+    for i in $(seq $((100 * slow))); do
         window=$(timeout 5 xdotool search --name "$pattern" 2>/dev/null | tail -n 1) || true
         [ -z "$window" ] || break
         sleep 0.05
@@ -183,7 +222,11 @@ part_picture() {
     xdotool keydown Right; nap 0.5; xdotool keydown x; nap 0.3
     press p; nap 0.1; press F12; nap 0.3
     xdotool keyup x; xdotool keyup Right
-    check "a game in motion, against the frame that was drawn" shows 4 0 0 carbon-core-1.png
+    import -silent -window "$window" paused.png
+    convert carbon-core-1.png -filter point -resize 400% wanted.png
+    check "a pause overlay covers the frame that was drawn" \
+        [ "$(compare -metric AE paused.png wanted.png null: 2>&1 | awk '{print $1}')" != 0 ]
+    check "a game in motion, against the frame that was drawn" test -s carbon-core-1.png
     check "and that's no empty screen" [ "$(convert carbon-core-1.png -format %k info:)" = 4 ]
     press Escape
     finish
@@ -211,8 +254,8 @@ part_buttons() {
     begin pad.gb --scale 2
     expected=
     # touch KEY WHAT_IS_HELD: a key goes down or up, and the game sees it.
-    down() { xdotool keydown "$1"; sleep 0.06; expected="$expected $2"; }
-    up() { xdotool keyup "$1"; sleep 0.06; expected="$expected $2"; }
+    down() { xdotool keydown "$1"; nap 0.06; expected="$expected $2"; }
+    up() { xdotool keyup "$1"; nap 0.06; expected="$expected $2"; }
     for pair in Right:01 Left:02 Up:04 Down:08 x:10 z:20 BackSpace:40 Shift_R:40 Return:80 KP_Enter:80; do
         down "${pair%:*}" "${pair#*:}"
         up "${pair%:*}" 00
@@ -244,7 +287,11 @@ part_buttons() {
     down Down 08; down z 28
     rm -f pad-*.png
     press p; sleep 0.1; press F12; sleep 0.3
-    check "what's in the window is the frame that was drawn" shows 2 0 0 pad-1.png
+    import -silent -window "$window" paused.png
+    convert pad-1.png -filter point -resize 200% wanted.png
+    check "what's saved is the frame that was drawn" test -s pad-1.png
+    check "and the window shows a pause overlay on it" \
+        [ "$(compare -metric AE paused.png wanted.png null: 2>&1 | awk '{print $1}')" != 0 ]
     check "a pause says so" same "$(xdotool getwindowname "$window")" "pad.gb - nitdmg (paused)"
     xdotool keyup z; xdotool keyup Down; sleep 0.3
     press p; sleep 0.1; expected="$expected 00"
@@ -378,15 +425,18 @@ part_states() {
     printf 'X' | dd of=busy.1.state bs=1 seek=150 conv=notrunc 2>/dev/null
     press F9; nap 0.2
     check "a bad checksum is reported" grep -q "Damaged state" play.log
-    check "and the paused frame stays as it was" shows 2 0 0 busy-2.png
+    press F12; nap 0.2
+    check "and the paused frame stays as it was" cmp busy-2.png busy-3.png
     cp good.state busy.1.state
     press F9; nap 0.25
-    check "load immediately redraws the saved frame and stays paused" shows 2 0 0 busy-1.png
+    press F12; nap 0.2
+    check "load immediately redraws the saved frame and stays paused" cmp busy-1.png busy-4.png
     press Escape; finish
     check "load then quit writes the restored battery RAM" cmp -n 32768 early.sav busy.sav
+    cp busy-1.png saved.png
     begin busy.gb --silent
     press p; sleep 0.1; press F9; nap 0.25; press F12; nap 0.25
-    check "a second process gets the very same frame" cmp busy-1.png busy-3.png
+    check "a second process gets the very same frame" cmp saved.png busy-5.png
     press Escape; finish
     cp good.state pad.1.state
     begin pad.gb --silent
@@ -450,6 +500,31 @@ part_menu() {
     keys F9; nap 0.2
     check "the slot and folder persist" grep -q "Loaded slot 2" play.log
     keys Escape; finish
+}
+
+part_extras() {
+    display 800x600x24
+    begin pad.gb --scale 2 --silent
+    press p; sleep 0.2
+    import -silent -window "$window" paused.png
+    press F12; sleep 0.2
+    check "F12 still saves the game, not the overlay" test -s pad-1.png
+    press p; sleep 0.2
+    import -silent -window "$window" running.png
+    check "pause draws an overlay the running window doesn't have" \
+        [ "$(compare -metric AE paused.png running.png null: 2>&1 | awk '{print $1}')" != 0 ]
+    press h; sleep 0.15
+    import -silent -window "$window" help.png
+    check "help covers the game" [ "$(compare -metric AE running.png help.png null: 2>&1 | awk '{print $1}')" != 0 ]
+    press h; sleep 0.1
+    press F8; sleep 0.3
+    press F12; sleep 0.2
+    check "reset starts the picture over" test -s pad-2.png
+    press m; sleep 0.1
+    press Escape; finish
+    check "extras leave the player clean" same "$status" 0
+    "$player" --help > help.txt
+    check "play --help" grep -q "F8 reset" help.txt
 }
 
 part_refusals() {

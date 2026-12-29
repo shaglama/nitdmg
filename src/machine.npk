@@ -71,6 +71,34 @@ pub func:machine_after_boot = Machine(move Cartridge:cart) never fails {
     };
 };
 
+// A reset keeps the cartridge, including its battery RAM and clock, and starts
+// the rest of the machine as the boot ROM would.
+pub func:machine_reset = NIL(Machine->:m) never fails {
+    m.cart.ram_on = m.cart.mapper == Mapper.Plain;
+    m.cart.bank_low = 1u8;
+    m.cart.bank_high = 0u8;
+    m.cart.ram_select = 0u8;
+    m.cart.advanced = false;
+    drop point(@m.cart);
+    Ppu:ppu = raw ppu_after_boot();
+    drop ppu_show_logo(@ppu, @m.cart.rom);
+    m.ppu = move(ppu);
+    m.apu = raw apu_after_boot();
+    m.wram = buffer_new(8192i64);
+    m.hram = [];
+    m.timer = raw timer_after_boot();
+    m.serial = raw serial_new();
+    m.joypad = raw joypad_after_boot();
+    m.dma = Dma{ source: 0FFhexu8, wait: 0u8, next: OAM_SIZE, page: 0u8, busy: false, byte: 0u8 };
+    m.requested = INT_VBLANK;
+    m.enabled = 0u8;
+    m.late = 0u8;
+    m.counted = 0u16;
+    m.stopped = false;
+    m.cycles = 0i64;
+    pass NIL;
+};
+
 func:request = NIL(Machine->:m, uint8:lines) never fails {
     m.requested = m.requested | lines;
     pass NIL;

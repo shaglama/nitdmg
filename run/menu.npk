@@ -8,9 +8,10 @@ use "./browser.npk".*;
 use "./lettering.npk".*;
 use "./settings.npk".*;
 use "./keyboard.npk".{Command};
+use "./savefile.npk".{name_of};
 
-pub enum:Page = { Home; Options; Files; };
-pub enum:Choice = { Stay; Resume; Open; Save; Load; Resize; Quit; };
+pub enum:Page = { Home; Options; Files; Keys; Pad; };
+pub enum:Choice = { Stay; Resume; Open; Save; Load; Reset; Resize; Quit; };
 
 pub struct:Menu = {
     Settings:settings;
@@ -24,12 +25,13 @@ pub struct:Menu = {
     string:note;
     buffer:screen;
     bool:dirty;
+    int64:waiting;                  // a key or pad button to bind, or -1
 };
 
 pub func:menu_new = Menu(move Settings:settings, bool:silent) never fails {
     pass Menu{ settings: move(settings), silent: silent, playing: false, page: Page.Home,
         row: 0i64, browser: raw browser_new(), dots: false, chosen: "", note: "",
-        screen: buffer_new(WIDTH * HEIGHT), dirty: true };
+        screen: buffer_new(WIDTH * HEIGHT), dirty: true, waiting: -1i64 };
 };
 
 pub func:menu_home = NIL(Menu->:m) never fails {
@@ -37,6 +39,7 @@ pub func:menu_home = NIL(Menu->:m) never fails {
     m.row = 0i64;
     m.note = "";
     m.chosen = "";
+    m.waiting = -1i64;
     m.dirty = true;
     pass NIL;
 };
@@ -44,13 +47,27 @@ pub func:menu_home = NIL(Menu->:m) never fails {
 func:options = NIL(Menu->:m, int64:row) never fails {
     m.page = Page.Options;
     m.row = row;
+    m.waiting = -1i64;
     pass NIL;
+};
+
+func:recent_count = int64(Menu->:m) never fails {
+    int64:n = 0i64;
+    for (int64:i in 0i64...4i64) { if (m.settings.recent[i].len != 0i64) { n = n + 1i64; } }
+    pass n;
+};
+
+func:settings_row = int64(Menu->:m) never fails {
+    pass is (m.playing) : 6i64 : 1i64 + raw recent_count(m);
 };
 
 func:rows = int64(Menu->:m) never fails {
     if (m.page == Page.Files) { pass m.browser.entries.count; }
-    if (m.page == Page.Home && !m.playing) { pass 3i64; }
-    pass 7i64;
+    if (m.page == Page.Keys) { pass 9i64; }
+    if (m.page == Page.Pad) { pass 5i64; }
+    if (m.page == Page.Options) { pass 8i64; }
+    if (m.page == Page.Home && !m.playing) { pass 3i64 + raw recent_count(m); }
+    pass 8i64;
 };
 
 func:files = NIL(Menu->:m, string:folder, Purpose:purpose) {
@@ -139,16 +156,30 @@ func:select_option = Choice(Menu->:m, bool:left) {
             drop remember(m);
             pass Choice.Resize;
         },
-        (5i64) { s.swap = !s.swap; drop remember(m); },
-        (*) { drop menu_home(m); m.row = is (m.playing) : 5i64 : 1i64; }
+        (5i64) {
+            if (left) { s.swap = !s.swap; drop remember(m); }
+            else { m.page = Page.Pad; m.row = 0i64; }
+        },
+        (6i64) { m.page = Page.Keys; m.row = 0i64; },
+        (*) { drop menu_home(m); m.row = raw settings_row(m); }
     }
     pass Choice.Stay;
 };
 
 func:select_home = Choice(Menu->:m, bool:left) {
     if (!m.playing) {
+        int64:recent = raw recent_count(m);
         if (m.row == 0i64) { relay choose_folder(m, m.settings.roms, Purpose.Open); }
-        else if (m.row == 1i64) { drop options(m, 0i64); }
+        else if (m.row <= recent) {
+            int64:seen = 0i64;
+            for (int64:i in 0i64...4i64) {
+                if (m.settings.recent[i].len != 0i64) {
+                    seen = seen + 1i64;
+                    if (seen == m.row) { m.chosen = m.settings.recent[i] + ""; pass Choice.Open; }
+                }
+            }
+        }
+        else if (m.row == recent + 1i64) { drop options(m, 0i64); }
         else { pass Choice.Quit; }
         pass Choice.Stay;
     }
@@ -162,13 +193,54 @@ func:select_home = Choice(Menu->:m, bool:left) {
         },
         (3i64) { pass Choice.Save; },
         (4i64) { pass Choice.Load; },
-        (5i64) { drop options(m, 0i64); },
+        (5i64) { pass Choice.Reset; },
+        (6i64) { drop options(m, 0i64); },
         (*) { pass Choice.Quit; }
     }
     pass Choice.Stay;
 };
 
+func:bind_taken = bool(Menu->:m, uint32:symbol, int64:except) never fails {
+    for (int64:i in 0i64...8i64) {
+        if (i != except && m.settings.keys[i] == symbol) { pass true; }
+    }
+    pass false;
+};
+
+pub func:menu_bind_key = NIL(Menu->:m, uint32:symbol) never fails {
+    if (m.waiting < 0i64 || m.page != Page.Keys) { pass NIL; }
+    if (symbol == 0u32 || symbol == 0FF1Bhexu32) {
+        m.waiting = -1i64;
+        m.note = "Unchanged";
+        pass NIL;
+    }
+    if (raw bind_taken(m, symbol, m.waiting)) { m.note = "Already used"; pass NIL; }
+    m.settings.keys[m.waiting] = symbol;
+    drop remember(m);
+    m.waiting = -1i64;
+    m.note = "Key saved";
+    pass NIL;
+};
+
+pub func:menu_bind_pad = NIL(Menu->:m, uint16:code) never fails {
+    if (m.waiting < 0i64 || m.page != Page.Pad) { pass NIL; }
+    if (code == 0u16) { pass NIL; }
+    for (int64:i in 0i64...4i64) {
+        if (i != m.waiting && m.settings.pad[i] == code) { m.note = "Already used"; pass NIL; }
+    }
+    m.settings.pad[m.waiting] = code;
+    drop remember(m);
+    m.waiting = -1i64;
+    m.note = "Button saved";
+    pass NIL;
+};
+
 pub func:menu_press = Choice(Menu->:m, Command:cmd, uint8:b) {
+    if (m.waiting >= 0i64) {
+        m.dirty = true;
+        if (cmd == Command.Quit || b == B) { m.waiting = -1i64; m.note = "Unchanged"; }
+        pass Choice.Stay;
+    }
     if (b == 0u8 && cmd == Command.Nothing) { pass Choice.Stay; }
     m.dirty = true;
     m.note = "";
@@ -176,13 +248,15 @@ pub func:menu_press = Choice(Menu->:m, Command:cmd, uint8:b) {
     if (cmd == Command.Menu && m.playing) { pass Choice.Resume; }
     if (cmd == Command.Quit || b == B) {
         if (m.page == Page.Files) { drop leave_files(m); pass Choice.Stay; }
-        if (m.page == Page.Options) { drop menu_home(m); m.row = is (m.playing) : 5i64 : 1i64; pass Choice.Stay; }
+        if (m.page == Page.Keys || m.page == Page.Pad) { drop options(m, is (m.page == Page.Keys) : 6i64 : 5i64); pass Choice.Stay; }
+        if (m.page == Page.Options) { drop menu_home(m); m.row = raw settings_row(m); pass Choice.Stay; }
         if (m.playing) { pass Choice.Resume; }
         if (cmd == Command.Quit) { pass Choice.Quit; }
         pass Choice.Stay;
     }
     if (m.playing && cmd == Command.Save) { pass Choice.Save; }
     if (m.playing && cmd == Command.Load) { pass Choice.Load; }
+    if (m.playing && cmd == Command.Reset) { pass Choice.Reset; }
     int64:n = raw rows(m);
     if (b == UP || b == DOWN) {
         if (n > 0i64) { m.row = (m.row + (is (b == UP) : n - 1i64 : 1i64)) % n; }
@@ -198,6 +272,18 @@ pub func:menu_press = Choice(Menu->:m, Command:cmd, uint8:b) {
     if (b != A && b != START) { pass Choice.Stay; }
     if (m.page == Page.Files) { pass relay select_file(m, b); }
     if (m.page == Page.Options) { pass relay select_option(m, false); }
+    if (m.page == Page.Keys) {
+        if (m.row >= 8i64) { drop options(m, 6i64); pass Choice.Stay; }
+        m.waiting = m.row;
+        m.note = "Press a key";
+        pass Choice.Stay;
+    }
+    if (m.page == Page.Pad) {
+        if (m.row >= 4i64) { drop options(m, 5i64); pass Choice.Stay; }
+        m.waiting = m.row;
+        m.note = "Press a button";
+        pass Choice.Stay;
+    }
     pass relay select_home(m, false);
 };
 
@@ -208,6 +294,14 @@ func:tail = string(string:name, int64:room) {
     pass "..." + (relay string_slice(name, name.len - room + 3i64, name.len));
 };
 
+func:key_name = string(int64:i) never fails {
+    pick (i) {
+        (0i64) { pass "Right"; }, (1i64) { pass "Left"; }, (2i64) { pass "Up"; },
+        (3i64) { pass "Down"; }, (4i64) { pass "A"; }, (5i64) { pass "B"; },
+        (6i64) { pass "Select"; }, (7i64) { pass "Start"; }, (*) { pass "Back"; }
+    }
+};
+
 func:row_name = string(Menu->:m, int64:i) {
     if (m.page == Page.Files) {
         Kind:kind = m.browser.entries[i].kind;
@@ -215,22 +309,42 @@ func:row_name = string(Menu->:m, int64:i) {
         if (kind == Kind.Folder) { pass (relay tail(m.browser.entries[i].name, 20i64)) + "/"; }
         pass relay tail(m.browser.entries[i].name, 21i64);
     }
+    if (m.page == Page.Keys) { pass raw key_name(i); }
+    if (m.page == Page.Pad) {
+        pick (i) {
+            (0i64) { pass "Pad A"; }, (1i64) { pass "Pad B"; },
+            (2i64) { pass "Pad Select"; }, (3i64) { pass "Pad Start"; },
+            (*) { pass "Back"; }
+        }
+    }
     if (m.page == Page.Options) {
         pick (i) {
             (0i64) { pass "ROM folder"; }, (1i64) { pass "Battery folder"; },
             (2i64) { pass "State folder"; }, (3i64) { pass "Sound"; },
             (4i64) { pass "Window scale"; }, (5i64) { pass "Pad buttons"; },
+            (6i64) { pass "Keys"; },
             (*) { pass "Back"; }
         }
     }
     if (!m.playing) {
         if (i == 0i64) { pass "Open ROM"; }
-        pass is (i == 1i64) : "Settings" : "Quit";
+        int64:recent = raw recent_count(m);
+        if (i <= recent) {
+            int64:seen = 0i64;
+            for (int64:r in 0i64...4i64) {
+                if (m.settings.recent[r].len != 0i64) {
+                    seen = seen + 1i64;
+                    if (seen == i) { pass relay tail(relay name_of(m.settings.recent[r]), 21i64); }
+                }
+            }
+        }
+        pass is (i == recent + 1i64) : "Settings" : "Quit";
     }
     pick (i) {
         (0i64) { pass "Resume"; }, (1i64) { pass "Open ROM"; },
         (2i64) { pass "State slot"; }, (3i64) { pass "Save state"; },
-        (4i64) { pass "Load state"; }, (5i64) { pass "Settings"; },
+        (4i64) { pass "Load state"; }, (5i64) { pass "Reset"; },
+        (6i64) { pass "Settings"; },
         (*) { pass "Quit"; }
     }
 };
@@ -241,12 +355,14 @@ func:hint = string(Menu->:m, int64:i) never fails {
         if (i == 3i64) { pass is (s.mute || m.silent) : "Off" : "On"; }
         if (i == 4i64) { pass is (s.scale == 0i64) : "Auto" : `&{s.scale}x`; }
         if (i == 5i64) { pass is (s.swap) : "B / A" : "A / B"; }
-        pass is (i < 3i64) : ">" : "";
+        pass is (i < 3i64 || i == 6i64) : ">" : "";
     }
+    if (m.page == Page.Keys && i < 8i64) { pass ">"; }
+    if (m.page == Page.Pad && i < 4i64) { pass ">"; }
     if (m.page == Page.Files || !m.playing) { pass ""; }
     pick (i) {
         (0i64) { pass "F10"; }, (2i64) { pass `< &{s.slot} >`; },
-        (3i64) { pass "F5"; }, (4i64) { pass "F9"; },
+        (3i64) { pass "F5"; }, (4i64) { pass "F9"; }, (5i64) { pass "F8"; },
         (*) { pass ""; }
     }
 };
@@ -254,13 +370,16 @@ func:hint = string(Menu->:m, int64:i) never fails {
 func:detail = string(Menu->:m, string:game) {
     if (m.page == Page.Files) { pass relay tail(m.browser.path, 24i64); }
     if (m.page == Page.Home) { pass relay tail(game, 24i64); }
+    if (m.page == Page.Keys) { pass is (m.waiting >= 0i64) : "Press a key" : "A to rebind"; }
+    if (m.page == Page.Pad) { pass is (m.waiting >= 0i64) : "Press a button" : "A to rebind"; }
     Settings->:s = @m.settings;
     pick (m.row) {
         (0i64) { pass is (s.roms.len == 0i64) : "Launch folder" : relay tail(s.roms, 24i64); },
         (1i64) { pass is (s.saves.len == 0i64) : "Beside the ROM" : relay tail(s.saves, 24i64); },
         (2i64) { pass is (s.states.len == 0i64) : "Beside the ROM" : relay tail(s.states, 24i64); },
         (3i64) { pass "Game audio"; }, (4i64) { pass "Left / right to change"; },
-        (5i64) { pass "South / east"; }, (*) { pass "Return to main menu"; }
+        (5i64) { pass "South / east, A binds"; }, (6i64) { pass "Keyboard bindings"; },
+        (*) { pass "Return to main menu"; }
     }
 };
 
@@ -283,16 +402,40 @@ func:console = NIL(buffer->:s) never fails {
     pass NIL;
 };
 
+pub func:overlay = NIL(buffer->:screen, string:text) never fails {
+    drop box(screen, 20i64, 62i64, 120i64, 20i64, 3u8);
+    drop box(screen, 22i64, 64i64, 116i64, 16i64, 0u8);
+    drop label(screen, 80i64 - 3i64 * text.len, 68i64, text, 3u8);
+    pass NIL;
+};
+
+pub func:help_draw = NIL(buffer->:screen) never fails {
+    drop box(screen, 8i64, 16i64, 144i64, 112i64, 3u8);
+    drop box(screen, 10i64, 18i64, 140i64, 108i64, 0u8);
+    drop label(screen, 16i64, 22i64, "Arrows  Cross", 3u8);
+    drop label(screen, 16i64, 32i64, "X A   Z B", 3u8);
+    drop label(screen, 16i64, 42i64, "Enter Start  Bksp Select", 3u8);
+    drop label(screen, 16i64, 52i64, "P pause  F10 menu", 3u8);
+    drop label(screen, 16i64, 62i64, "F5 save  F9 load", 3u8);
+    drop label(screen, 16i64, 72i64, "F8 reset  F12 picture", 3u8);
+    drop label(screen, 16i64, 82i64, "M mute  F11 fullscreen", 3u8);
+    drop label(screen, 16i64, 92i64, "Tab fast  H help", 3u8);
+    drop label(screen, 16i64, 106i64, "Esc quit   H closes", 2u8);
+    pass NIL;
+};
+
 pub func:menu_draw = NIL(Menu->:m, string:game, int64:pad) {
     buffer->:s = @m.screen;
     bool:home = m.page == Page.Home;
-    bool:launcher = home && !m.playing;
+    bool:launcher = home && !m.playing && raw recent_count(m) == 0i64;
     drop box(s, 0i64, 0i64, WIDTH, HEIGHT, 0u8);
     drop box(s, 0i64, 0i64, WIDTH, 15i64, 3u8);
     drop label(s, 6i64, 4i64, "nitdmg", 0u8);
     for (int64:i in 0i64...3i64) { drop box(s, 46i64 + 4i64 * i, 4i64, 2i64, 7i64, i =>! uint8); }
     string:title = is (pad < 0i64) : "KEYBOARD" : `GAMEPAD &{pad}`;
     if (m.page == Page.Options) { title = "SETTINGS"; }
+    if (m.page == Page.Keys) { title = "KEYS"; }
+    if (m.page == Page.Pad) { title = "PAD"; }
     if (m.page == Page.Files) {
         title = pick (m.browser.purpose) {
             (Purpose.Open) { give "OPEN ROM"; }, (Purpose.Roms) { give "ROM FOLDER"; },

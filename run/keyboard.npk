@@ -11,27 +11,31 @@ mod:keyboard;
 
 use "../src/joypad.npk".*;
 
-pub enum:Command = { Nothing; Quit; Pause; Picture; Menu; Save; Load; Close; };
+pub enum:Command = { Nothing; Quit; Pause; Picture; Menu; Save; Load; Close; Mute; Reset; Full; Help; };
 
 pub struct:Keyboard = {
     uint8[256]:button;          // the joypad's bit for each key, or 0
     Command[256]:command;
+    uint32[256]:symbol;         // the first symbol X has for the key
     bool[256]:down;
     bool[256]:ignored;          // held across the end of a menu
     bool:focused;
     uint8:pressed;              // the last event, for navigating menus
+    uint8:last;                 // the last key that went down
     uint8:pad;                  // already mapped to Game Boy buttons
     uint8:pad_taps;
     uint8:tapped;               // pressed since the last look
     uint8:across;               // of LEFT and RIGHT, the one pressed last
     uint8:along;                // and of UP and DOWN
-    bool[14]:known;             // is there a key for each of the eight buttons and six commands,
-    int64[14]:place;            // and at which place on it was the symbol?
+    bool:fast;                  // Tab is held: the player runs ahead of a Game Boy
+    bool[18]:known;             // is there a key for each of the eight buttons and ten commands,
+    int64[18]:place;            // and at which place on it was the symbol?
 };
 
 pub func:keyboard_new = Keyboard() never fails {
-    pass Keyboard{ button: [], command: [], down: [], ignored: [], focused: true,
-        pressed: 0u8, pad: 0u8, pad_taps: 0u8, tapped: 0u8, across: 0u8, along: 0u8, known: [], place: [] };
+    pass Keyboard{ button: [], command: [], symbol: [], down: [], ignored: [], focused: true,
+        pressed: 0u8, last: 0u8, pad: 0u8, pad_taps: 0u8, tapped: 0u8, across: 0u8, along: 0u8,
+        fast: false, known: [], place: [] };
 };
 
 // The key `key` has this symbol on it, by X's numbers in keysymdef.h.
@@ -43,6 +47,8 @@ pub func:keyboard_new = Keyboard() never fails {
 // places, the first layout counts. With a Russian and an American one it's the second that
 // has the X and the Z.
 pub func:keyboard_learn = NIL(Keyboard->:k, uint8:key, int64:place, uint32:symbol) never fails {
+    int64:n = key => int64;
+    if (place == 0i64) { k.symbol[n] = symbol; }
     int64:what = 0i64;
     bool:means_nothing = false;
     uint8:button = 0u8;
@@ -62,10 +68,13 @@ pub func:keyboard_learn = NIL(Keyboard->:k, uint8:key, int64:place, uint32:symbo
         (0FFC7hexu32) { what = 11i64; command = Command.Menu; },           // F10
         (0FFC2hexu32) { what = 12i64; command = Command.Save; },           // F5
         (0FFC6hexu32) { what = 13i64; command = Command.Load; },           // F9
+        (6Dhexu32)    { what = 14i64; command = Command.Mute; },            // m
+        (0FFC5hexu32) { what = 15i64; command = Command.Reset; },           // F8
+        (0FFC8hexu32) { what = 16i64; command = Command.Full; },            // F11
+        (68hexu32)    { what = 17i64; command = Command.Help; },            // h
         (*) { means_nothing = true; }       // not `pass`: see finding 9 in FINDINGS.md
     }
     if (means_nothing) { pass NIL; }
-    int64:n = key => int64;
     if (k.known[what] && k.place[what] != place) { pass NIL; }
     if (k.button[n] != 0u8 || k.command[n] != Command.Nothing) { pass NIL; }
     k.known[what] = true;
@@ -75,10 +84,30 @@ pub func:keyboard_learn = NIL(Keyboard->:k, uint8:key, int64:place, uint32:symbo
     pass NIL;
 };
 
+func:bind_symbol = NIL(Keyboard->:k, uint32:symbol, uint8:button) never fails {
+    for (int64:i in 0i64...256i64) {
+        if (k.symbol[i] == symbol) { k.button[i] = button; }
+    }
+    pass NIL;
+};
+
+// The eight Game Boy buttons take these keysyms. SELECT and START keep their second
+// default keys until those two are remapped.
+pub func:keyboard_apply = NIL(Keyboard->:k, uint32[8]:keys) never fails {
+    for (int64:i in 0i64...256i64) { k.button[i] = 0u8; }
+    uint8[8]:bits = [RIGHT, LEFT, UP, DOWN, A, B, SELECT, START];
+    for (int64:i in 0i64...8i64) { drop bind_symbol(k, keys[i], bits[i]); }
+    if (keys[6i64] == 0FF08hexu32) { drop bind_symbol(k, 0FFE2hexu32, SELECT); }
+    if (keys[7i64] == 0FF0Dhexu32) { drop bind_symbol(k, 0FF8Dhexu32, START); }
+    pass NIL;
+};
+
 pub func:keyboard_press = Command(Keyboard->:k, uint8:key) never fails {
     int64:n = key => int64;
     if (k.down[n]) { pass Command.Nothing; }        // a key held down says so again and again
     k.down[n] = true;
+    k.last = key;
+    if (k.symbol[n] == 0FF09hexu32) { k.fast = true; }     // Tab
     uint8:b = k.button[n];
     k.pressed = b;
     k.tapped = k.tapped | b;
@@ -88,8 +117,10 @@ pub func:keyboard_press = Command(Keyboard->:k, uint8:key) never fails {
 };
 
 pub func:keyboard_release = NIL(Keyboard->:k, uint8:key) never fails {
-    k.down[key => int64] = false;
-    k.ignored[key => int64] = false;
+    int64:n = key => int64;
+    k.down[n] = false;
+    k.ignored[n] = false;
+    if (k.symbol[n] == 0FF09hexu32) { k.fast = false; }
     pass NIL;
 };
 
@@ -97,6 +128,7 @@ pub func:keyboard_release = NIL(Keyboard->:k, uint8:key) never fails {
 pub func:keyboard_let_go = NIL(Keyboard->:k) never fails {
     k.down = [];
     k.focused = false;
+    k.fast = false;
     pass raw keyboard_resume(k);
 };
 

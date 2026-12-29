@@ -49,7 +49,7 @@ A case compares every register, F's low nibble, IME, EI's delay, every RAM cell 
 - **The idle M-cycles:** what the address bus carries. The set repeats the last address by convention, while the hardware puts some 16-bit registers there, which is what sets off the DMG's OAM corruption bug. Our CPU tells the bus that address since part 4.
 - **Whether it's right about the hardware:** the set comes from another emulator's core (ares), not from a Game Boy. The test ROMs of parts 2 and 3 were checked on real ones.
 
-Our own control tests cover the first five, going by the Pan Docs and, for an interrupt whose own push lands on IE, by the source of mooneye's `ie_push`. They're our reading of those documents, not an outside judge. Part 3's gates judge EI, HALT and interrupts, and found one of them wrong: see there. No test in this plan judges STOP or the missing opcodes yet.
+Our own control tests cover the first five, going by the Pan Docs and, for an interrupt whose own push lands on IE, by the source of mooneye's `ie_push`. They're our reading of those documents, not an outside judge. Part 3's gates judge EI, HALT and interrupts, and found one of them wrong: see there. STOP and the missing opcodes have our own control tests; no outside ROM in this plan judges them.
 
 ### Parts 2 and 3, the machine around the CPU: done, 2026-12-24
 
@@ -230,6 +230,14 @@ In three launches of the windowed player on Xvfb, a three-turn record for the se
 
 [Echo Hollow](roms/echo-hollow/) is the fourth of our ROMs. A planner walks each hollow from its start through every crystal to the mouth and writes the winning key script; an unattended run loses the first hollow when the lamp oil is gone. Together the two runs matched SameBoy 1.0.5 for 7,183 frames from the first title frame. Rebuilding with RGBDS 0.4.1 produced the same 32,768 bytes. Only emulators have been tested.
 
+### Part 7, Moonpool 1.0, 2026-12-27
+
+[Moonpool](roms/moonpool/) is the fifth of our ROMs. `make check` plays a catch and the full countdown on nitdmg. Its optional comparison matched 3,697 frames through the results screen against SameBoy 1.0.5. The title and the results screen of a game started by script are among the gates.
+
 ### Part 7, Evensong 1.0, 2026-12-27
 
 [Evensong](roms/evensong/) is the sixth of our ROMs. Its rules are written twice, in assembly for the ROM and in Python as a model, and the two agreed in every frame of a full evening of eight songs and of eight more played with random buttons. The check found one fault in the ROM, a copy of no bytes that ran on for 64 KiB as the last page opened. The evening and a song left alone until moonset matched SameBoy 1.0.5 for 13,031 frames from the fourth title frame. Rebuilding with RGBDS 0.4.1 produced the same 32,768 bytes. Only emulators have been tested.
+
+### Improvement run, 2026-12-28
+
+The compiler pin moved to Nitpick `2ab8d2c4`. On a DMG, LCDC.0 now keeps the window from opening, as the Pan Docs say: with the background off, mode 3 is as long as with the window switched off. The player gained `--help`, remappable keys and pad buttons, recent ROMs, reset, mute, fullscreen, help, a pause overlay and hold-Tab fast-forward. A picture after 999 shots says so, a `write` of no bytes no longer spins, and a shared state folder is locked. Z3 proved 379 of 379 run-time checks it can be asked about. `scripts/test.sh` passed: 500,000 CPU cases, 183 machine checks, 137 sound checks, 31 player checks, every test ROM, the window, and the proofs.

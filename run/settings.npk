@@ -4,10 +4,12 @@
 mod:settings;
 
 use "../.nitpick/lib/nfs.npk".{dir_open, mkdir_at};
-use "../.nitpick/lib/nstr.npk".{nstr_index_of};
+use "../.nitpick/lib/nstr.npk".{nstr_index_of, nstr_starts_with};
 use "./game.npk".{number_in};
 use "./linux.npk".{variable};
 use "./savefile.npk".{read_limited, replace_file, folder_of, name_of};
+
+fixed int64:RECENT = 4i64;
 
 pub struct:Settings = {
     string:roms;
@@ -17,10 +19,18 @@ pub struct:Settings = {
     int64:scale;
     bool:mute;
     bool:swap;
+    uint32[8]:keys;             // Right Left Up Down A B Select Start
+    uint16[4]:pad;              // A B Select Start, as Linux button codes
+    string[4]:recent;
 };
 
 pub func:settings_new = Settings() never fails {
-    pass Settings{ roms: "", saves: "", states: "", slot: 1i64, scale: 0i64, mute: false, swap: false };
+    pass Settings{
+        roms: "", saves: "", states: "", slot: 1i64, scale: 0i64, mute: false, swap: false,
+        keys: [0FF53hexu32, 0FF51hexu32, 0FF52hexu32, 0FF54hexu32, 78hexu32, 7Ahexu32, 0FF08hexu32, 0FF0Dhexu32],
+        pad: [130hexu16, 131hexu16, 13Ahexu16, 13Bhexu16],
+        recent: ["", "", "", ""]
+    };
 };
 
 func:absolute = bool(string:path) never fails {
@@ -45,6 +55,36 @@ func:config_file = string(bool:create) {
     pass dir + "/nitdmg.conf";
 };
 
+// A hexadecimal number of at most eight digits, or 0.
+func:hex_in = int64(string:s) never fails {
+    if (s.len == 0i64 || s.len > 8i64) { pass 0i64; }
+    int64:n = 0i64;
+    for (int64:i in 0i64...s.len) {
+        uint8:b = s.ptr[i];
+        int64:d = 0i64 - 1i64;
+        if (b >= 48u8 && b <= 57u8) { d = (b - 48u8) => int64; }
+        if (b >= 97u8 && b <= 102u8) { d = (b - 87u8) => int64; }
+        if (b >= 65u8 && b <= 70u8) { d = (b - 55u8) => int64; }
+        if (d < 0i64) { pass 0i64; }
+        n = (n << 4i64) | d;
+    }
+    pass n;
+};
+
+func:hex_of = string(int64:n) never fails {
+    uint8[8]:digits = [];
+    int64:v = n;
+    for (int64:i in 0i64...8i64) {
+        int64:d = v & 0Fhexi64;
+        digits[7i64 - i] = is (d < 10i64) : (d + 48i64) =>! uint8 : (d + 87i64) =>! uint8;
+        v = v >> 4i64;
+    }
+    int64:from = 0i64;
+    while (from < 7i64 && digits[from] == 48u8) decreases 7i64 - from { from = from + 1i64; }
+    uint8[]:view = digits[from...8i64];
+    pass string_concat(string_from_bytes(view.ptr, view.len), "");
+};
+
 func:setting = NIL(Settings->:s, string:line) {
     int64:i = raw nstr_index_of(line, "=");
     if (i < 1i64) { pass NIL; }
@@ -54,12 +94,31 @@ func:setting = NIL(Settings->:s, string:line) {
         if (string_equals(key, "roms")) { s.roms = value + ""; }
         if (string_equals(key, "saves")) { s.saves = value + ""; }
         if (string_equals(key, "states")) { s.states = value + ""; }
+        if (raw nstr_starts_with(key, "recent") && key.len == 7i64) {
+            int64:n = (key.ptr[6i64] - 48u8) => int64;
+            if (n >= 0i64 && n < RECENT) { s.recent[n] = value + ""; }
+        }
     }
     int64:n = raw number_in(value);
     if (string_equals(key, "slot") && n >= 1i64 && n <= 9i64) { s.slot = n; }
     if (string_equals(key, "scale") && n <= 60i64) { s.scale = n; }
     if (string_equals(key, "mute")) { s.mute = string_equals(value, "true"); }
     if (string_equals(key, "swap")) { s.swap = string_equals(value, "true"); }
+    int64:hex = raw hex_in(value);
+    if (hex != 0i64) {
+        if (string_equals(key, "key.right")) { s.keys[0i64] = hex =>! uint32; }
+        if (string_equals(key, "key.left")) { s.keys[1i64] = hex =>! uint32; }
+        if (string_equals(key, "key.up")) { s.keys[2i64] = hex =>! uint32; }
+        if (string_equals(key, "key.down")) { s.keys[3i64] = hex =>! uint32; }
+        if (string_equals(key, "key.a")) { s.keys[4i64] = hex =>! uint32; }
+        if (string_equals(key, "key.b")) { s.keys[5i64] = hex =>! uint32; }
+        if (string_equals(key, "key.select")) { s.keys[6i64] = hex =>! uint32; }
+        if (string_equals(key, "key.start")) { s.keys[7i64] = hex =>! uint32; }
+        if (string_equals(key, "pad.a") && hex <= 0FFFFhexi64) { s.pad[0i64] = hex =>! uint16; }
+        if (string_equals(key, "pad.b") && hex <= 0FFFFhexi64) { s.pad[1i64] = hex =>! uint16; }
+        if (string_equals(key, "pad.select") && hex <= 0FFFFhexi64) { s.pad[2i64] = hex =>! uint16; }
+        if (string_equals(key, "pad.start") && hex <= 0FFFFhexi64) { s.pad[3i64] = hex =>! uint16; }
+    }
     pass NIL;
 };
 
@@ -85,9 +144,40 @@ pub func:settings_read = Settings() {
     pass relay parse_settings(file.value);
 };
 
+pub func:remember_rom = NIL(Settings->:s, string:rom) never fails {
+    string:kept = rom + "";
+    string[4]:next = ["", "", "", ""];
+    next[0i64] = kept + "";
+    int64:at = 1i64;
+    for (int64:i in 0i64...RECENT) {
+        if (at < RECENT && s.recent[i].len != 0i64 && !string_equals(s.recent[i], kept)) {
+            next[at] = s.recent[i] + "";
+            at = at + 1i64;
+        }
+    }
+    s.recent = move(next);
+    pass NIL;
+};
+
 pub func:settings_write = NIL(Settings->:s) {
     string:folders = "roms=" + s.roms + "\nsaves=" + s.saves + "\nstates=" + s.states + "\n";
     string:options = `slot=&{s.slot}` + "\n" + `scale=&{s.scale}` + "\n" +
         `mute=&{s.mute}` + "\n" + `swap=&{s.swap}` + "\n";
-    pass relay replace_file(relay config_file(true), folders + options);
+    string:keys = "key.right=" + raw hex_of(s.keys[0i64] => int64) + "\n" +
+        "key.left=" + raw hex_of(s.keys[1i64] => int64) + "\n" +
+        "key.up=" + raw hex_of(s.keys[2i64] => int64) + "\n" +
+        "key.down=" + raw hex_of(s.keys[3i64] => int64) + "\n" +
+        "key.a=" + raw hex_of(s.keys[4i64] => int64) + "\n" +
+        "key.b=" + raw hex_of(s.keys[5i64] => int64) + "\n" +
+        "key.select=" + raw hex_of(s.keys[6i64] => int64) + "\n" +
+        "key.start=" + raw hex_of(s.keys[7i64] => int64) + "\n";
+    string:pad = "pad.a=" + raw hex_of(s.pad[0i64] => int64) + "\n" +
+        "pad.b=" + raw hex_of(s.pad[1i64] => int64) + "\n" +
+        "pad.select=" + raw hex_of(s.pad[2i64] => int64) + "\n" +
+        "pad.start=" + raw hex_of(s.pad[3i64] => int64) + "\n";
+    string:recent = "";
+    for (int64:i in 0i64...RECENT) {
+        if (s.recent[i].len != 0i64) { recent = recent + `recent&{i}=` + s.recent[i] + "\n"; }
+    }
+    pass relay replace_file(relay config_file(true), folders + options + keys + pad + recent);
 };

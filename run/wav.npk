@@ -28,7 +28,10 @@ func:write_all = NIL(OwnedFd->:file, fixed uint8[]:bytes) {
     while (sent < bytes.len) unbounded {            // until it's all written, or can't be
         fixed uint8[]:rest = bytes[sent...bytes.len];
         Result<int64>:n = write(file.value, rest.ptr, rest.len);
-        if (!n.is_error) { sent = sent + n.value; }
+        if (!n.is_error) {
+            if (n.value == 0i64) { fail IoEof; }
+            sent = sent + n.value;
+        }
         else if (n.err != Interrupted) { fail n.err; }
     }
     pass NIL;

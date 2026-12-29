@@ -41,6 +41,10 @@ ours echo-hollow/echo-hollow.gb 1 screen:3f98465b270cc1bf9edc614012fecdcb11024c7
 ours echo-hollow/echo-hollow.gb 60 screen:da40e938bbdcfefc9ed7f9642bbd2672f12528486ae19151ac7db2c2f060dd73 @echo-hollow-lost
 ours echo-hollow/echo-hollow.gb 62 screen:46533f4a1bc5af2ee824f27755f527a4041b26c671dda298ebc667de7ca39ebf @echo-hollow-survey
 
+# Moonpool from its title, and a game started by script and left until the tide is out.
+ours moonpool/moonpool.gb 2 screen:6728db4d2540abb946dc5bbfce3c228e5aa2370c21533c4c243bc2574b6fa6c3
+ours moonpool/moonpool.gb 70 screen:f373881fefc970f87e1b0506041a37dc591534f9d9c1624ba43b157d64f9ae8b @moonpool-results
+
 # Evensong from its title, a song left alone until the moon is down, and all
 # eight songs played by script to the last page.
 ours evensong/evensong.gb 1 screen:d44f0167cb3c0caff25abaedc7f23083c205b66427b097f621e8e625b8855053

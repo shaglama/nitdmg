@@ -137,7 +137,8 @@ src/cpu.npk ::     if (which >= 2u8) { drop bus.counting(at); } ==>
 # --- the background and the window
 src/pixels.npk :: pass (d.line =>! uint8) +% v.scy; ==> pass d.line =>! uint8;
 src/pixels.npk :: (d.x +% v.scx) >> 3u8 ==> d.x >> 3u8
-src/pixels.npk :: if (!(raw has(v, LCDC_WINDOW))) { d.inside = false; } ==> 
+src/pixels.npk :: if (!(raw window_lit(v))) { d.inside = false; } ==> 
+src/pixels.npk :: pass raw has(v, LCDC_WINDOW) && raw has(v, LCDC_BG); ==> pass raw has(v, LCDC_WINDOW);
 src/pixels.npk ::         (3u8) { d.ready.low ==>         (4u8) { d.ready.low
 src/pixels.npk ::         (5u8) { d.ready.high ==>         (4u8) { d.ready.high
 src/pixels.npk ::     d.window_row = d.window_row +% 1u8; ==>     d.window_row = d.line =>! uint8;

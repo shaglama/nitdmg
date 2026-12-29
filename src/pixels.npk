@@ -140,6 +140,12 @@ pub func:drawing_new = Drawing() never fails {
 
 func:has = bool(Video->:v, uint8:bit) never fails { pass (v.lcdc & bit) != 0u8; };
 
+// On a DMG the window is drawn only while the background is too: LCDC.0 blanks
+// both, and LCDC.5 is then ignored. The Pan Docs say so under LCDC.
+func:window_lit = bool(Video->:v) never fails {
+    pass raw has(v, LCDC_WINDOW) && raw has(v, LCDC_BG);
+};
+
 // --- before the line -----------------------------------------------------------------------
 
 // A new frame: the window starts from its top, and WY has to be reached again.
@@ -159,7 +165,7 @@ pub func:drawing_line = NIL(Drawing->:d, Video->:v, int64:line) never fails
     d.found = 0i64;
     if ((v.wy => int64) == line) {
         d.reached = true;
-        d.reached_lit = raw has(v, LCDC_WINDOW);
+        d.reached_lit = raw window_lit(v);
     }
     pass NIL;
 };
@@ -247,7 +253,7 @@ func:fetch = NIL(Drawing->:d, Video->:v) never fails {
         (1u8) {
             // With the window switched off it's the background again from here, on
             // the tile that this x falls in.
-            if (!(raw has(v, LCDC_WINDOW))) { d.inside = false; }
+            if (!(raw window_lit(v))) { d.inside = false; }
             uint8:row = raw map_row(d, v) >> 3u8;
             if (d.inside) { d.tile = v.vram[raw map_at(v, LCDC_WIN_MAP, d.window_tile, row)]; }
             else { d.tile = v.vram[raw map_at(v, LCDC_BG_MAP, (d.x +% v.scx) >> 3u8, row)]; }
@@ -421,7 +427,7 @@ pub func:show = NIL(Drawing->:d, Video->:v) never fails {
 // That the window must have been on when LY came to WY (`reached_lit`) is a guess:
 // without it, a game that never turns its window on would see such a pixel too.
 func:advance = NIL(Drawing->:d, Video->:v) never fails {
-    bool:lit = raw has(v, LCDC_WINDOW);
+    bool:lit = raw window_lit(v);
     if (d.late_chance != 0u8) {
         d.late_chance = d.late_chance -% 1u8;
         if (lit && !d.inside) {

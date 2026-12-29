@@ -128,7 +128,11 @@ pub func:x_flush = NIL(X->:x) {
     while (sent < x.used) unbounded {               // until it's all gone, or the server is
         uint8[]:rest = x.out[sent...x.used];
         Result<int64>:n = write(x.socket.value, rest.ptr, rest.len);
-        if (!n.is_error) { sent = sent + n.value; continue; }
+        if (!n.is_error) {
+            if (n.value == 0i64) { fail DisplayGone; }
+            sent = sent + n.value;
+            continue;
+        }
         if (n.err == Interrupted) { continue; }
         if (n.err != WouldBlock) { fail DisplayGone; }
         Ready:r = relay wait_for(@x.socket, @x.stops, true, -1i64);

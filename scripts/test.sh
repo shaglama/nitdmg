@@ -51,7 +51,7 @@ window() {
     return $code
 }
 gate "the window, optimised" window build/play
-gate "the window, unoptimised" window build/play.O0 "picture buttons saves states menu"
+gate "the window, unoptimised" window build/play.O0 "picture buttons saves states menu extras"
 if command -v z3 >/dev/null 2>&1; then gate "proofs" scripts/prove.sh
 else say "== proofs: SKIPPED, there's no z3 here"; fi
 say "== speed"

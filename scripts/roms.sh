@@ -19,7 +19,11 @@ if [ "${1:-}" = --one ]; then
     shot=build/shots/$(printf '%s' "$set-$rom$keys" | tr -c 'A-Za-z0-9-' _).png
     code=0
     case $keys in @*) keys=$(cat "tests/roms/keys/${keys#@}.txt") ;; esac
-    run() { said=$(timeout 300 "$runner" "$from/$rom" --seconds "$seconds" "$@" 2>/dev/null) || code=$?; }
+    # Unoptimised, a Game Boy's second can take more than one of ours, and a long
+    # ROM run in parallel with the others can take longer still.
+    limit=$((seconds * 3 + 60))
+    [ "$limit" -ge 300 ] || limit=300
+    run() { said=$(timeout "$limit" "$runner" "$from/$rom" --seconds "$seconds" "$@" 2>/dev/null) || code=$?; }
     case $expected in
         *.png)
             run --until breakpoint --shot "$shot"
@@ -46,7 +50,7 @@ if [ "${1:-}" = --one ]; then
         0) got=pass; rm -f "$shot" ;;
         1) got=${got:-fail} ;;
         3) got="no result in $seconds seconds" ;;
-        124) got="stopped after 300 seconds of our time" ;;
+        124) got="stopped after $limit seconds of our time" ;;
         *) got="exit $code" ;;
     esac
     case $expected in

@@ -37,6 +37,9 @@ pub struct:Window = {
     uint32:net_name;
     uint32:protocols;
     uint32:closing;
+    uint32:net_state;
+    uint32:fullscreen;
+    bool:full;
 
     int64:width;                // of the window, in the screen's pixels
     int64:height;
@@ -201,6 +204,8 @@ pub func:window_open = Window(move X:display, string:title, int64:scale, Keyboar
     uint32:net_name = relay x_atom(@x, "_NET_WM_NAME");
     uint32:protocols = relay x_atom(@x, "WM_PROTOCOLS");
     uint32:closing = relay x_atom(@x, "WM_DELETE_WINDOW");
+    uint32:net_state = relay x_atom(@x, "_NET_WM_STATE");
+    uint32:fullscreen = relay x_atom(@x, "_NET_WM_STATE_FULLSCREEN");
 
     uint32[4]:pens = [];
     for (int64:shade in 0i64...4i64) {
@@ -231,6 +236,7 @@ pub func:window_open = Window(move X:display, string:title, int64:scale, Keyboar
     Window:w = Window{
         x: move(x), id: id, pixmap: pixmap, pens: pens,
         utf8: utf8, net_name: net_name, protocols: protocols, closing: closing,
+        net_state: net_state, fullscreen: fullscreen, full: false,
         width: width, height: height, scale: n,
         shown: buffer_new(WIDTH * HEIGHT), changed: [], asked: false, drawn: 0i64
     };
@@ -240,6 +246,26 @@ pub func:window_open = Window(move X:display, string:title, int64:scale, Keyboar
     relay tell(@w.x, 8u8, id);                              // MapWindow
     relay x_flush(@w.x);
     pass w;
+};
+
+// Asks the window manager to go fullscreen, or to leave it. Xvfb has none, and ignores this.
+pub func:window_full = NIL(Window->:w) {
+    w.full = !w.full;
+    relay x_begin(@w.x, 25u8, 0u8, 44i64);                  // SendEvent
+    drop x_put_32(@w.x, w.x.root);
+    drop x_put_32(@w.x, 180000hexu32);                      // SubstructureRedirect | SubstructureNotify
+    drop x_put_8(@w.x, 33u8);                               // ClientMessage
+    drop x_put_8(@w.x, 32u8);
+    drop x_put_16(@w.x, 0i64);
+    drop x_put_32(@w.x, w.id);
+    drop x_put_32(@w.x, w.net_state);
+    drop x_put_32(@w.x, is (w.full) : 1u32 : 0u32);
+    drop x_put_32(@w.x, w.fullscreen);
+    drop x_put_32(@w.x, 0u32);
+    drop x_put_32(@w.x, 1u32);
+    drop x_put_32(@w.x, 0u32);
+    drop x_end(@w.x);
+    pass relay x_flush(@w.x);
 };
 
 pub func:window_title = NIL(Window->:w, string:title) {

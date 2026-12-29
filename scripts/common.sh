@@ -3,8 +3,8 @@
 # The Nitpick compiler: a commit of its main branch, and the SHA-256 of the
 # LLVM IR it makes of itself, which is the same on every machine.
 NITPICK_REPO=https://github.com/alternative-intelligence-cp/nitpick.git
-NITPICK_COMMIT=f3143f6549a9680c60dab31c4f8e60c7b2386e7b
-NITPICK_IR_SHA256=65d94846d854989d0db91d3b7d2a0ec87a54f3882c8211a6808c61288b6cac19
+NITPICK_COMMIT=2ab8d2c4b258d516400371dc8211d513b915d3cf
+NITPICK_IR_SHA256=31d899c566849f8e892cb79d47076b7f87964defffe71cc67b4e224a6d41d92a
 
 # The CPU's test set.
 SM83_REPO=https://github.com/SingleStepTests/sm83.git

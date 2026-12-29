@@ -1,6 +1,6 @@
 # What nitdmg found out about Nitpick
 
-nitdmg is also a test of the language it's written in. This is the list of faults and rough spots met on the way, each with a small program in [findings/](findings/) that shows it alone. The compiler is the pinned one: commit `f3143f65`, with LLVM 20.1.8.
+nitdmg is also a test of the language it's written in. This is the list of faults and rough spots met on the way, each with a small program in [findings/](findings/) that shows it alone. The compiler is the pinned one: commit `2ab8d2c4`, with LLVM 20.1.8.
 
 No wrong code and no silent failure has turned up. The programs of 1 to 4 and 8 are refused or fail to build, and 5 to 7 and 9 are proofs that could be had and aren't.
 

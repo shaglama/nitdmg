@@ -641,6 +641,38 @@ func:windows = NIL(Tally->:t, NioW->:out) {
     drop to_line(@m, 0i64);
     drop to_line(@m, 144i64);
     relay check(t, out, "one that's never switched on leaves no mark", raw shades(@m, 1i64, 3u8) == WIDTH);
+
+    // LCDC.0 blanks the background and the window. The window must not open then,
+    // or it would still lengthen mode 3 and count its rows.
+    drop put(@m, 0FF4Ahexu16, 0u8);
+    drop put(@m, 0FF4Bhexu16, 87u8);
+    drop put(@m, 0FF40hexu16, 0F1hexu8);
+    drop to_line(@m, 0i64);
+    int64:with_window = 0i64;
+    while (m.ppu.mode != 3u8 && with_window < 200i64) decreases 200i64 - with_window { drop m.idle(); with_window = with_window + 1i64; }
+    int64:from = m.cycles;
+    while (m.ppu.mode == 3u8 && m.cycles - from < 200i64) decreases 200i64 - (m.cycles - from) { drop m.idle(); }
+    with_window = m.cycles - from;
+    drop put(@m, 0FF40hexu16, 0F0hexu8);             // window on, background off
+    drop to_line(@m, 0i64);
+    drop to_line(@m, 1i64);
+    from = m.cycles;
+    while (m.ppu.mode != 3u8 && m.cycles - from < 200i64) decreases 200i64 - (m.cycles - from) { drop m.idle(); }
+    from = m.cycles;
+    while (m.ppu.mode == 3u8 && m.cycles - from < 200i64) decreases 200i64 - (m.cycles - from) { drop m.idle(); }
+    int64:without = m.cycles - from;
+    relay check(t, out, "with the background off the window doesn't lengthen mode 3", without < with_window);
+    drop put(@m, 0FF40hexu16, 91hexu8);              // background on, window off
+    drop to_line(@m, 0i64);
+    drop to_line(@m, 1i64);
+    from = m.cycles;
+    while (m.ppu.mode != 3u8 && m.cycles - from < 200i64) decreases 200i64 - (m.cycles - from) { drop m.idle(); }
+    from = m.cycles;
+    while (m.ppu.mode == 3u8 && m.cycles - from < 200i64) decreases 200i64 - (m.cycles - from) { drop m.idle(); }
+    relay check(t, out, "and mode 3 is as long as with the window switched off", m.cycles - from == without);
+    drop machine_reset(@m);
+    relay check(t, out, "a reset returns to the boot ROM's first line",
+        m.ppu.line == 153i64 && m.cycles == 0i64 && raw shades(@m, 72i64, 0u8) == WIDTH);
     pass NIL;
 };
 

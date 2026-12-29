@@ -63,6 +63,15 @@ pub func:path_beside = string(string:rom, string:ending) {
 
 // Distinct ROMs may have the same file name in separate folders. Keep them
 // distinct when the user chooses a common folder for saves or states.
+// A shared state folder can be used by two copies of a ROM that have no battery.
+pub func:hold_states = OwnedFd(string:rom, string:folder, string:id) {
+    if (folder.len == 0i64) { pass own_fd((-1i32) =>! fd); }
+    string:path = relay game_path(rom, folder, id, ".state.lock");
+    OwnedFd:lock = relay opened(path, ((O_RDONLY | O_CREAT) | O_NOFOLLOW) | O_NONBLOCK);
+    if (!(take(@lock) ?| true)) { fail SaveInUse; }
+    pass lock;
+};
+
 pub func:game_path = string(string:rom, string:folder, string:id, string:ending) {
     if (folder.len == 0i64) { pass relay path_beside(rom, ending); }
     string:base = relay path_beside(relay name_of(rom), "");

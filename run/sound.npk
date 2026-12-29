@@ -98,8 +98,8 @@ func:put_silence = NIL(Sound->:s, int64:samples) never fails {
     pass raw pulse_end(@s.pulse);
 };
 
-func:put_samples = NIL(Sound->:s, Samples->:from) never fails {
-    if (!(raw pulse_begin(@s.pulse, from.count))) { pass NIL; }
+func:put_samples = bool(Sound->:s, Samples->:from) never fails {
+    if (!(raw pulse_begin(@s.pulse, from.count))) { pass false; }
     for (int64:i in 0i64...from.count) {
         s.left = raw sample_at(from, i * SAMPLE);
         s.right = raw sample_at(from, i * SAMPLE + 2i64);
@@ -110,7 +110,8 @@ func:put_samples = NIL(Sound->:s, Samples->:from) never fails {
         }
         drop pulse_put(@s.pulse, s.left, s.right);
     }
-    pass raw pulse_end(@s.pulse);
+    drop pulse_end(@s.pulse);
+    pass true;
 };
 
 // The game stops for a while. The last sample dies away, which a sudden end would make a click.
@@ -178,7 +179,7 @@ pub func:sound_frame = bool(Sound->:s, Apu->:apu, int64:cycles) never fails {
         s.gain = 0i64;
         s.trim = 0i64;
     } else {
-        drop put_samples(s, from);
+        if (!(raw put_samples(s, from))) { s.skipped = s.skipped +% 1i64; }
         if (s.crowded == 0i64) { drop steer(s, over); }
     }
     from.count = 0i64;

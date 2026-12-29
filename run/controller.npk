@@ -15,11 +15,15 @@ pub struct:Pad = {
     JoystickMap:map;
     uint8[320]:held;                    // 256 buttons and 64 axes
     uint8:blocked;                      // held when leaving a menu or losing focus
+    uint16[4]:map_btn;                  // A, B, SELECT, START
+    bool:swap;
+    uint16:last;                        // the last button that went down
 };
 
 pub func:pad_new = Pad() never fails {
     pass Pad{ file: own_fd((-1i32) =>! fd), number: -1i64, again: 0i64,
-        map: JoystickMap{ axes: [], buttons: [] }, held: [], blocked: 0u8 };
+        map: JoystickMap{ axes: [], buttons: [] }, held: [], blocked: 0u8,
+        map_btn: [130hexu16, 131hexu16, 13Ahexu16, 13Bhexu16], swap: false, last: 0u16 };
 };
 
 // Some tablets and mice also have a js device. Look for game buttons.
@@ -49,12 +53,24 @@ pub func:pad_scan = NIL(Pad->:p) never fails {
     pass NIL;
 };
 
-func:button = uint8(uint16:code, bool:swap) never fails {
+pub func:pad_apply = NIL(Pad->:p, uint16[4]:codes, bool:swap) never fails {
+    p.map_btn = codes;
+    p.swap = swap;
+    pass NIL;
+};
+
+func:same_face = bool(uint16:code, uint16:want, uint16:a, uint16:b, uint16:c) never fails {
+    pass code == want || (want == a && (code == b || code == c));
+};
+
+func:button = uint8(Pad->:p, uint16:code) never fails {
+    bool:south = raw same_face(code, p.map_btn[0i64], 130hexu16, 120hexu16, 100hexu16);
+    bool:east = raw same_face(code, p.map_btn[1i64], 131hexu16, 121hexu16, 101hexu16);
+    if (south) { pass is (p.swap) : B : A; }
+    if (east) { pass is (p.swap) : A : B; }
+    if (raw same_face(code, p.map_btn[2i64], 13Ahexu16, 126hexu16, 106hexu16)) { pass SELECT; }
+    if (raw same_face(code, p.map_btn[3i64], 13Bhexu16, 127hexu16, 107hexu16)) { pass START; }
     pick (code) {
-        (130hex, 120hex, 100hex) { pass is (swap) : B : A; },   // south
-        (131hex, 121hex, 101hex) { pass is (swap) : A : B; },   // east
-        (13Ahex, 126hex, 106hex) { pass SELECT; },
-        (13Bhex, 127hex, 107hex) { pass START; },
         (220hex) { pass UP; }, (221hex) { pass DOWN; },
         (222hex) { pass LEFT; }, (223hex) { pass RIGHT; },
         (*) { pass 0u8; }
@@ -86,6 +102,7 @@ pub func:pad_block = NIL(Pad->:p) never fails {
 
 // Initial reports and changes while another window has focus never operate a menu.
 pub func:pad_event = Command(Pad->:p, Keyboard->:k, uint8:kind, uint8:number, int64:value, bool:swap) never fails {
+    p.swap = swap;
     int64:n = number => int64;
     bool:initial = (kind & 80hexu8) != 0u8;
     if ((kind & 7Fhexu8) == 1u8) {
@@ -94,7 +111,8 @@ pub func:pad_event = Command(Pad->:p, Keyboard->:k, uint8:kind, uint8:number, in
             if (code == 13Chexu16 || code == 136hexu16) { pass Command.Menu; }
             if (code == 137hexu16) { pass Command.Pause; }
         }
-        p.held[n] = is (value == 0i64) : 0u8 : raw button(code, swap);
+        if (!initial && value != 0i64) { p.last = code; }
+        p.held[n] = is (value == 0i64) : 0u8 : raw button(p, code);
     }
     else if ((kind & 7Fhexu8) == 2u8 && n < 64i64) {
         p.held[n + 256i64] = raw axis(p.map.axes[n], value);

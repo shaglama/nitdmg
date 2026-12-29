@@ -5,11 +5,12 @@
 // The arrows are the cross, X is A, Z is B, Enter is START and Backspace is SELECT, or the
 // right Shift. P pauses, F12 saves a picture beside the ROM, and Escape ends the game, as
 // closing the window does. F10 opens the menu. F5 saves a state and F9 restores it.
+// F8 resets, F11 goes fullscreen, M mutes, H shows the keys, and Tab held runs ahead.
 //
 // `--scale` makes the picture N times a Game Boy's, where otherwise it's as large as fits.
 // `--silent` plays no sound, and so does a computer with no PulseAudio or PipeWire.
 // `--seconds` ends the game after so many of the Game Boy's seconds, and `--speed` says at
-// the end how long they took.
+// the end how long they took. `--help` lists these.
 //
 // THE LOOP: run the machine to its next VBlank, send off the sound it made, show the frame,
 // look after the save, and wait until a Game Boy would be there too, taking in keys all the
@@ -28,6 +29,7 @@ use "../src/cartridge.npk".*;
 use "../src/cpu.npk".*;
 use "../src/machine.npk".*;
 use "../src/ppu.npk".{ppu_is_on};
+use "../src/pixels.npk".{WIDTH, HEIGHT};
 use "../src/save.npk".{SaveWrongSize};
 use "./controller.npk".*;
 use "./game.npk".*;
@@ -92,6 +94,7 @@ struct:Game = {
     bool:silent;                // the user wants none
     int64:frames;               // whole ones
     int64:lost;                 // times it was so late that it went on from there
+    OwnedFd:states;             // held so that two players can't race a shared state folder
 };
 
 // Runs to the next VBlank. True when the screen holds a whole frame then, or is off.
@@ -117,11 +120,11 @@ func:take_picture = NIL(Game->:g, NioW->:out) {
         relay write_file(relay to_cstring(path), string_from_bytes(image.ptr, image.len));
         pass relay nio_line(out, `nitdmg: the screen is in &{path}`);
     }
-    pass NIL;
+    fail IoEof;
 };
 
 // The window and controls stay with the player when a different cartridge goes in.
-struct:Player = { Keyboard:keyboard; Pad:pad; Menu:menu; int64:budget; };
+struct:Player = { Keyboard:keyboard; Pad:pad; Menu:menu; int64:budget; buffer:cover; bool:help; };
 
 func:game_open = Game(string:rom, Menu->:menu, NioW->:out) {
     Cartridge:cart = relay load(rom);
@@ -130,12 +133,33 @@ func:game_open = Game(string:rom, Menu->:menu, NioW->:out) {
     }
     string:id = raw rom_id(@cart);
     SaveFile:save = relay save_begin(rom, @cart, menu.settings.saves, id);
+    OwnedFd:states = relay hold_states(rom, menu.settings.states, id);
     Cpu:cpu = raw cpu_after_boot(cart.rom[014Dhexi64]);
+    drop remember_rom(@menu.settings, rom);
     pass Game{
         rom: rom + "", id: move(id), cpu: cpu, machine: raw machine_after_boot(move(cart)),
         save: move(save), told: false, sound: raw sound_new(), silent: menu.silent || menu.settings.mute,
-        frames: 0i64, lost: 0i64, elapsed: 0i64
+        frames: 0i64, lost: 0i64, elapsed: 0i64, states: move(states)
     };
+};
+
+func:remember_open = NIL(Menu->:menu) never fails {
+    Result<NIL>:written = settings_write(@menu.settings);
+    if (written.is_error) { menu.note = "Cannot save settings"; }
+    pass NIL;
+};
+
+func:apply_controls = NIL(Player->:p) never fails {
+    drop keyboard_apply(@p.keyboard, p.menu.settings.keys);
+    drop pad_apply(@p.pad, p.menu.settings.pad, p.menu.settings.swap);
+    pass NIL;
+};
+
+func:game_reset = NIL(Game->:g) never fails {
+    g.cpu = raw cpu_after_boot(g.machine.cart.rom[014Dhexi64]);
+    drop machine_reset(@g.machine);
+    g.machine.apu.samples.count = 0i64;
+    pass NIL;
 };
 
 func:open_error = string(Error:e) never fails {
@@ -195,10 +219,22 @@ func:choose = Choice(Player->:p, Window->:w, string:rom, string:id) {
         while (true) unbounded {
             Command?:cmd = relay next_input(p, w);
             if (cmd == NIL) { break; }
+            bool:binding = m.waiting >= 0i64;
+            if (binding && m.page == Page.Keys && p.keyboard.last != 0u8 && cmd != NIL) {
+                drop menu_bind_key(m, p.keyboard.symbol[p.keyboard.last => int64]);
+                drop apply_controls(p);
+            }
+            if (binding && m.page == Page.Pad && p.pad.last != 0u16) {
+                drop menu_bind_pad(m, p.pad.last);
+                p.pad.last = 0u16;
+                drop apply_controls(p);
+            }
+            if (binding && m.waiting < 0i64) { continue; }
             Result<Choice>:action = menu_press(m, cmd ?? Command.Nothing, p.keyboard.pressed);
             if (action.is_error) { m.note = "Cannot open folder"; m.dirty = true; continue; }
             if (action.value == Choice.Resize) { relay window_scale(w, m.settings.scale); }
-            else if (action.value != Choice.Stay) { pass action.value; }
+            drop apply_controls(p);
+            if (action.value != Choice.Stay) { pass action.value; }
         }
         if (previous != p.pad.number) { m.dirty = true; }
         if (m.dirty && !w.asked) {
@@ -310,6 +346,7 @@ func:game_menu = Choice(Game->:g, Player->:p, Window->:w, NioW->:out) {
         }
         if (action == Choice.Save) { discard(relay slot(g, @p.menu, true, out)); }
         if (action == Choice.Load) { if (relay slot(g, @p.menu, false, out)) { pass action; } }
+        if (action == Choice.Reset) { drop game_reset(g); pass Choice.Resume; }
         if (action == Choice.Resume) { pass action; }
     }
     pass Choice.Quit;
@@ -363,14 +400,22 @@ func:play = NIL(Game->:g, Player->:p, Window->:w, int64:cycles, NioW->:out) {
         int64:until = raw pace_due(@pace, m.cycles);
         bool:early = true;
         while (early) unbounded {                       // until the frame's time is up, or the pause is over
-            if (unseen && relay window_show(w, @m.ppu.video.screen)) { unseen = false; }
+            if (unseen) {
+                if (paused || p.help) {
+                    for (int64:i in 0i64...WIDTH * HEIGHT) { p.cover[i] = m.ppu.video.screen[i]; }
+                    if (p.help) { drop help_draw(@p.cover); }
+                    else { drop overlay(@p.cover, "PAUSED"); }
+                    if (relay window_show(w, @p.cover)) { unseen = false; }
+                } else if (relay window_show(w, @m.ppu.video.screen)) { unseen = false; }
+            }
             if (notice != 0i64 && mono_now() >= notice) {
                 relay window_title(w, raw caption(title, paused));
                 notice = 0i64;
             }
             drop pad_scan(@p.pad);
             p.budget = 64i64;
-            relay window_wait(w, is (paused) : raw idle_until(@p.pad) : until);
+            relay window_wait(w, is (paused || p.help) : raw idle_until(@p.pad) :
+                is (p.keyboard.fast) : mono_now() : until);
             bool:more = true;
             while (more) unbounded {                    // until all that has come is dealt with
                 Command?:wanted = relay next_input(p, w);
@@ -413,9 +458,42 @@ func:play = NIL(Game->:g, Player->:p, Window->:w, int64:cycles, NioW->:out) {
                         }
                     },
                     (Command.Picture) { picture = true; },
+                    (Command.Mute) {
+                        if (!p.menu.silent) {
+                            p.menu.settings.mute = !p.menu.settings.mute;
+                            drop remember_open(@p.menu);
+                            bool:silent = p.menu.silent || p.menu.settings.mute;
+                            if (silent != g.silent) {
+                                g.sound = raw sound_new();
+                                m.apu.samples.wanted = false;
+                                m.apu.samples.count = 0i64;
+                                g.silent = silent;
+                            }
+                            relay window_title(w, (raw caption(title, paused)) + (is (g.silent) : " - muted" : ""));
+                            notice = mono_now() +% 2000000000i64;
+                        }
+                    },
+                    (Command.Reset) {
+                        drop save_rest(@g.save, m);
+                        drop game_reset(g);
+                        drop sound_rest(@g.sound);
+                        pace = raw pace_from(m.cycles, mono_now());
+                        until = mono_now();
+                        unseen = true;
+                        whole = true;
+                        paused = false;
+                    },
+                    (Command.Full) { relay window_full(w); },
+                    (Command.Help) {
+                        p.help = !p.help;
+                        unseen = true;
+                        whole = true;
+                    },
                     (Command.Pause) {
                         paused = !paused;
                         notice = 0i64;
+                        unseen = true;
+                        whole = true;
                         relay window_title(w, raw caption(title, paused));
                         if (paused) {
                             drop save_rest(@g.save, m);
@@ -433,7 +511,7 @@ func:play = NIL(Game->:g, Player->:p, Window->:w, int64:cycles, NioW->:out) {
                 if (taken.is_error) { relay nio_line(out, "nitdmg: the picture couldn't be saved"); }
                 picture = false;
             }
-            early = paused || until -% mono_now() > 0i64;
+            early = paused || p.help || (!(p.keyboard.fast) && until -% mono_now() > 0i64);
         }
     }
     pass NIL;
@@ -456,9 +534,19 @@ func:reason = string(Error:e) never fails {
 
 func:main = int32(cstring[]:argv) {
     NioW:out = raw nio_stdout();
+    if (argv.len == 2i64 && string_equals(raw text_of(argv[1i64]), "--help")) {
+        nio_line(@out, "usage: play [ROM] [--scale N] [--silent] [--seconds N] [--speed]") ?! CannotPrint;
+        nio_line(@out, "       play --help") ?! CannotPrint;
+        nio_line(@out, "Arrows, X A, Z B, Enter Start, Backspace Select. P pause, F10 menu,") ?! CannotPrint;
+        nio_line(@out, "F5/F9 state, F8 reset, F11 fullscreen, F12 picture, M mute, H help, Tab fast.") ?! CannotPrint;
+        nio_end(@out) ?! CannotPrint;
+        exit 0i32;
+    }
     Options?:given = options_in(argv) ?! CannotPrint;
     if (given == NIL) {
         nio_line(@out, "usage: play [ROM] [--scale N] [--silent] [--seconds N] [--speed]") ?! CannotPrint;
+        nio_line(@out, "play --help lists the keys") ?! CannotPrint;
+        nio_end(@out) ?! CannotPrint;
         exit 2i32;
     }
     Options:o = move(given) ??! CannotPrint;
@@ -469,7 +557,9 @@ func:main = int32(cstring[]:argv) {
     else { nio_line(@out, "nitdmg: cannot read settings, using defaults") ?! CannotPrint; }
     if (o.scale == 0i64) { o.scale = settings.scale; }
     Player:p = Player{ keyboard: raw keyboard_new(), pad: raw pad_new(),
-        menu: raw menu_new(move(settings), o.silent), budget: 0i64 };
+        menu: raw menu_new(move(settings), o.silent), budget: 0i64,
+        cover: buffer_new(WIDTH * HEIGHT), help: false };
+    drop apply_controls(@p);
     Game?:first = NIL;
     if (o.rom.len != 0i64) {
         Result<Game>:loaded = game_open(o.rom, @p.menu, @out);
@@ -505,6 +595,7 @@ func:main = int32(cstring[]:argv) {
     Result<NIL>:over = play(@g, @p, @w, o.seconds * CYCLES_A_SECOND, @out);
     int64:took = (mono_now() - from) / 1000000i64;
     drop save_rest(@g.save, @g.machine);
+    drop remember_open(@p.menu);
 
     int32:status = 0i32;
     if (over.is_error) {

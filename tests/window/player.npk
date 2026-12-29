@@ -135,6 +135,31 @@ func:folders = NIL(Tally->:t, NioW->:out) {
     Settings:s = relay parse_settings("saves=/a b=c\nslot=9\nscale=99\nroms=relative\nswap=true");
     relay check(t, out, "preferences", string_equals(s.saves, "/a b=c") && s.slot == 9i64 &&
         s.roms.len == 0i64 && s.scale == 0i64 && s.swap);
+    Settings:keys = relay parse_settings("key.a=61\nkey.b=73\npad.a=130\nrecent0=/tmp/game.gb\n");
+    relay check(t, out, "rebinding and a recent ROM are read",
+        keys.keys[4i64] == 61hexu32 && keys.keys[5i64] == 73hexu32 &&
+        keys.pad[0i64] == 130hexu16 && string_equals(keys.recent[0i64], "/tmp/game.gb"));
+    Keyboard:k = raw keyboard_new();
+    drop keyboard_learn(@k, 10u8, 0i64, 78hexu32);
+    drop keyboard_learn(@k, 11u8, 0i64, 61hexu32);
+    drop keyboard_apply(@k, keys.keys);
+    discard(raw keyboard_press(@k, 11u8));
+    relay check(t, out, "A follows the rebound key", raw keyboard_look(@k) == A);
+    drop keyboard_release(@k, 11u8);
+    discard(raw keyboard_look(@k));
+    discard(raw keyboard_press(@k, 10u8));
+    relay check(t, out, "and the old key no longer does", raw keyboard_look(@k) == 0u8);
+    Menu:bind = raw menu_new(raw settings_new(), false);
+    bind.page = Page.Keys;
+    bind.waiting = 4i64;
+    drop menu_bind_key(@bind, 61hexu32);
+    relay check(t, out, "the menu stores a new key for A", bind.settings.keys[4i64] == 61hexu32 && bind.waiting < 0i64);
+    drop remember_rom(@bind.settings, "/roms/one.gb");
+    drop remember_rom(@bind.settings, "/roms/two.gb");
+    drop remember_rom(@bind.settings, "/roms/one.gb");
+    relay check(t, out, "the latest ROM is first among recents",
+        string_equals(bind.settings.recent[0i64], "/roms/one.gb") &&
+        string_equals(bind.settings.recent[1i64], "/roms/two.gb"));
     Menu:menu = raw menu_new(raw settings_new(), false);
     relay menu_draw(@menu, "", -1i64);
     discard(relay menu_press(@menu, Command.Nothing, DOWN));
