@@ -19,9 +19,10 @@ if [ "${1:-}" = --one ]; then
     shot=build/shots/$(printf '%s' "$set-$rom$keys" | tr -c 'A-Za-z0-9-' _).png
     code=0
     case $keys in @*) keys=$(cat "tests/roms/keys/${keys#@}.txt") ;; esac
-    # Unoptimised, a Game Boy's second can take more than one of ours, and a long
-    # ROM run in parallel with the others can take longer still.
-    limit=$((seconds * 3 + 60))
+    # Unoptimised, a Game Boy's second can take more than three of ours, and a long
+    # ROM run in parallel with the others can take longer still. The limit is only for
+    # a runner that hangs: one that works stops by itself after so many of its seconds.
+    limit=$((seconds * 8 + 60))
     [ "$limit" -ge 300 ] || limit=300
     run() { said=$(timeout "$limit" "$runner" "$from/$rom" --seconds "$seconds" "$@" 2>/dev/null) || code=$?; }
     case $expected in
