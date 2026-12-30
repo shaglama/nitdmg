@@ -87,10 +87,10 @@ run/play.npk ::     drop save_rest(@g.save, @g.machine); ==>
 run/play.npk ::         if (over.err != StopAsked) { ==>         if (true) {
 run/play.npk ::         if (over.err != StopAsked) { ==>         if (false) {
 run/play.npk ::     pass is (paused) : title + " (paused)" : title + ""; ==>     pass title + "";
-run/play.npk ::             relay window_wait(w, is (paused) : raw idle_until(@p.pad) : until); ==>             relay window_wait(w, 0i64);
-run/play.npk ::             early = paused || until -% mono_now() > 0i64; ==>             early = until -% mono_now() > 0i64;
-run/play.npk ::             early = paused || until -% mono_now() > 0i64; ==>             early = false;
+run/play.npk :: is (p.keyboard.fast) : mono_now() : until); ==> is (p.keyboard.fast) : mono_now() : 0i64);
+run/play.npk ::             early = paused || p.help || ==>             early = p.help ||
+run/play.npk ::             early = paused || p.help || (!(p.keyboard.fast) && until -% mono_now() > 0i64); ==>             early = false;
 run/play.npk ::         drop machine_hold(m, raw keyboard_look(@p.keyboard)); ==>         drop machine_hold(m, raw keyboard_look(@p.keyboard) & 7Fhexu8);
 run/play.npk ::     g.told = g.save.failing; ==>     
-run/play.npk ::             if (unseen && relay window_show ==>             if (relay window_show
+run/play.npk ::             if (unseen) { ==>             if (true) {
 run/play.npk :: fixed int64:LONGEST = 20000i64; ==> fixed int64:LONGEST = 17000i64;
