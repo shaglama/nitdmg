@@ -23,8 +23,9 @@
 #   stray   answer the greeting with the number of a question that wasn't asked
 #
 # At the end it says how the stream went, a line of NAME=NUMBER: the samples that were heard,
-# how often the stream ran dry once it had begun, and the fewest and the most in hand just before
-# the card took some, from its third second on. The recording is what was heard, 16 bits, stereo.
+# how often the stream ran dry once it had begun, though not in the second before the player left,
+# and the fewest and the most in hand just before the card took some, from its third second on.
+# The recording is what was heard, 16 bits, stereo.
 # Written from PulseAudio's PROTOCOL and its headers, as run/pulse.npk is.
 import os, socket, struct, sys, time, random
 
@@ -98,7 +99,7 @@ def serve(line):
     line.setblocking(False)
     came, held, playing = b'', bytearray(), False
     full = owed = before = portion = 0
-    heard_now = dry = 0
+    heard_now = dry = dried = 0
     fewest, most = 1 << 30, 0
     begun = None        # when the card took its first samples,
     taken = 0           # and how many times it has taken some
@@ -177,12 +178,15 @@ def serve(line):
             if len(part) < n:
                 playing = False
                 dry += 1
+                dried = now
                 line.sendall(packet(number(63) + number(NONE) + number(7)))
             missing = full - len(held) - owed
             if missing >= portion:
                 owed += missing
                 line.sendall(packet(number(61) + number(NONE) + number(7) + number(missing)))
         time.sleep(0.001)
+    # A player that leaves has files to write first, and what's in hand can end before it's gone.
+    if dry and not playing and time.monotonic() - dried < 1: dry -= 1
     print(f'heard={heard_now} dry={dry} fewest={fewest if fewest < 1 << 30 else 0} most={most}', flush=True)
     heard.flush()
 
