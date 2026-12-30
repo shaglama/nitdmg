@@ -20,6 +20,7 @@
 #   hasty   say nothing more when it has greeted, which is how a connection ends
 #   deaf    never answer the greeting
 #   garble  after so many seconds, begin a message that says it's a gigabyte long
+#   stray   answer the greeting with the number of a question that wasn't asked
 #
 # At the end it says how the stream went, a line of NAME=NUMBER: the samples that were heard,
 # how often the stream ran dry once it had begun, and the fewest and the most in hand just before
@@ -28,7 +29,7 @@
 import os, socket, struct, sys, time, random
 
 path, recording = sys.argv[1:3]
-o = dict(pace=0, chunk=480, hang=0, wake=0, move=0, die=0, refuse=0, nonsense=0, torn=0, hasty=0, deaf=0, garble=0)
+o = dict(pace=0, chunk=480, hang=0, wake=0, move=0, die=0, refuse=0, nonsense=0, torn=0, hasty=0, deaf=0, garble=0, stray=0)
 for word in sys.argv[3:]:
     name, number = word.split('=')
     if name not in o: sys.exit('server.py: what is ' + name + '?')
@@ -139,6 +140,7 @@ def serve(line):
                 r.kind(b'x'); assert struct.unpack('>I', r.take(4))[0] == 256; r.take(256); r.over()
                 if o['refuse']: line.sendall(packet(number(0) + number(tag) + number(1))); continue
                 if o['nonsense']: line.sendall(random.Random(1).randbytes(4000)); continue
+                if o['stray']: o['stray'] = 0; yes = number(2) + number(tag + 1)
                 line.sendall(packet(yes + number(35)))
             elif command == 9:
                 assert r.list()['application.name'] == 'nitdmg'; r.over()

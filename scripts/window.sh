@@ -704,9 +704,9 @@ part_trouble() {
     sound_begins 13 || return 0
     listen dies die=3; listen hangs hang=3; listen sleeps hang=3 wake=2; listen refuses refuse=1
     listen confused nonsense=1; listen moves move=3; listen silent; listen paused; listen late
-    listen hurries hasty=1; listen ignores deaf=1; listen garbles garble=3; listen stammers torn=1
+    listen hurries hasty=1; listen ignores deaf=1; listen garbles garble=3; listen stammers torn=1; listen strays stray=1
     many=
-    for name in dies hangs sleeps moves hurries ignores garbles stammers refuses confused nobody; do hear $name 10 & many="$many $!"; done
+    for name in dies hangs sleeps moves hurries ignores garbles stammers strays refuses confused nobody; do hear $name 10 & many="$many $!"; done
     hear silent 3 --silent & many="$many $!"
 
     PULSE_SERVER=unix:$work/paused.socket
@@ -736,7 +736,7 @@ EOF
 
     wait $many
     sleep 0.2
-    for name in dies hangs sleeps moves hurries ignores garbles stammers refuses confused nobody silent; do
+    for name in dies hangs sleeps moves hurries ignores garbles stammers strays refuses confused nobody silent; do
         check "a server that $name: the game keeps its time" on_time $name
     done
     for name in refuses confused nobody; do
@@ -751,12 +751,14 @@ $(stretches dies)
 EOF
     # The player looks again after two seconds, gives a silent server five, and leaves one that
     # makes no sense at once.
-    for name in hurries:7000 ignores:4000 garbles:9000; do
+    for name in hurries:7000 ignores:4000 garbles:9000 strays:7000; do
         check "a server that ${name%:*}: the player leaves it and finds the next" \
             awk -v least=${name#*:} '{ print; all += $3 } END { exit !(all > least) }' <<EOF
 $(stretches ${name%:*})
 EOF
     done
+    # Its log has a line for each time a player came. One that took the wrong answer would have stayed.
+    check "and it left the one with the wrong number before it had played anything" same "$(cut -d" " -f1 strays.said | head -n 1)" heard=0
     check "when a server's words come in pieces, nothing is lost" \
         awk '{ print } END { exit !(NR == 1 && $3 > 9000) }' <<EOF
 $(stretches stammers)

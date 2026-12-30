@@ -9,8 +9,10 @@
 # against the machine's own tests and the test ROMs, tests/sound/mutants.txt against
 # the sound's, and tests/window/mutants.txt against those of the window. All four,
 # unless one is named.
-# With a WORD, only the lines that have it. JOBS says how many go at once: all cores do, but
-# those that play a game are surer of themselves with fewer.
+# With a WORD, only the lines that have it. JOBS says how many go at once, all cores unless it's
+# set. Those that open the player's window go one at a time, whatever it says: each of the window's
+# tests has a display with a number of its own, so two runs of them take each other's displays, and
+# then a mutant looks caught when nothing has looked at it.
 set -eu
 . "$(dirname "$0")/common.sh"
 
@@ -82,11 +84,19 @@ fi
 [ -d tests/vendor/sm83/v1 ] && [ -d tests/vendor/mooneye ] || die "run scripts/test.sh first"
 rm -rf build/mutants
 mkdir -p "$work"
+: > "$work/beside"
+: > "$work/alone"
 for list in ${1:-cpu machine sound window}; do
-    grep -n ' :: ' "tests/$list/mutants.txt" | grep -v '^[0-9]*:#' | grep -F -e "${2:-}" | cut -d: -f1 | sed "s/^/$list /"
-done > "$work/lines"
-xargs -r -P "${JOBS:-$(nproc)}" -n 2 scripts/mutants.sh --one < "$work/lines" | tee "$work/results.txt"
-all=$(wc -l < "$work/lines")
+    case $list in window) opens=. ;; sound) opens='^[0-9]*:run/' ;; *) opens='^$' ;; esac
+    grep -n ' :: ' "tests/$list/mutants.txt" | grep -v '^[0-9]*:#' | grep -F -e "${2:-}" > "$work/$list" || true
+    grep -v "$opens" "$work/$list" | cut -d: -f1 | sed "s/^/$list /" >> "$work/beside" || true
+    grep "$opens" "$work/$list" | cut -d: -f1 | sed "s/^/$list /" >> "$work/alone" || true
+done
+{
+    xargs -r -P "${JOBS:-$(nproc)}" -n 2 scripts/mutants.sh --one < "$work/beside"
+    xargs -r -n 2 scripts/mutants.sh --one < "$work/alone"
+} | tee "$work/results.txt"
+all=$(cat "$work/beside" "$work/alone" | wc -l)
 caught=$(grep -c '^caught' "$work/results.txt" || true)
 say "$caught of $all mutants caught"
 [ "$caught" = "$all" ]
